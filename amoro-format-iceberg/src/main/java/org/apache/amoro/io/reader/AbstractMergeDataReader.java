@@ -102,7 +102,8 @@ public abstract class AbstractMergeDataReader<T> extends AbstractKeyedDataReader
             primaryKeySpec,
             structLikeCollections);
     Schema baseRequiredSchema = deleteFilter.requiredSchema();
-    CloseableIterable<T> baseRecords = readBaseData(keyedTableScanTask, baseRequiredSchema);
+    CloseableIterable<T> baseRecords =
+        readBaseData(keyedTableScanTask, baseRequiredSchema, deleteFilter);
     baseRecords = deleteFilter.filter(baseRecords);
     StructProjection changeProjectRow =
         StructProjection.create(baseRequiredSchema, primaryKeySpec.getPkSchema());
@@ -140,7 +141,8 @@ public abstract class AbstractMergeDataReader<T> extends AbstractKeyedDataReader
             primaryKeySpec,
             structLikeCollections);
     Schema baseRequiredSchema = deleteFilter.requiredSchema();
-    CloseableIterable<T> baseRecords = readBaseData(keyedTableScanTask, baseRequiredSchema);
+    CloseableIterable<T> baseRecords =
+        readBaseData(keyedTableScanTask, baseRequiredSchema, deleteFilter);
     Predicate<T> deletedPredicate = deleteFilter.deletedPredicate();
     StructProjection changeProjectRow =
         StructProjection.create(baseRequiredSchema, primaryKeySpec.getPkSchema());
@@ -193,12 +195,17 @@ public abstract class AbstractMergeDataReader<T> extends AbstractKeyedDataReader
   }
 
   private CloseableIterable<T> readBaseData(
-      KeyedTableScanTask keyedTableScanTask, Schema requiredSchema) {
+      KeyedTableScanTask keyedTableScanTask,
+      Schema requiredSchema,
+      MixedDeleteFilter<T> mixedDeleteFilter) {
     CloseableIterable<T> baseRecords =
         CloseableIterable.concat(
             CloseableIterable.transform(
                 CloseableIterable.withNoopClose(keyedTableScanTask.baseTasks()),
-                fileScanTask -> readFile(fileScanTask, requiredSchema)));
+                fileScanTask -> {
+                  mixedDeleteFilter.setCurrentDataPath(fileScanTask.file().path().toString());
+                  return readFile(fileScanTask, requiredSchema);
+                }));
     Optional<NodeFilter<T>> baseNodeFilter = createNodeFilter(keyedTableScanTask, requiredSchema);
     if (baseNodeFilter.isPresent()) {
       baseRecords = baseNodeFilter.get().filter(baseRecords);
