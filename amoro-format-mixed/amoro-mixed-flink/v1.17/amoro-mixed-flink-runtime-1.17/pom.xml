@@ -116,6 +116,7 @@
                                     <artifact>org.apache.iceberg:iceberg-flink-1.17</artifact>
                                     <excludes>
                                         <exclude>META-INF/services/org.apache.flink.table.factories.Factory</exclude>
+                                        <exclude>META-INF/services/org.apache.flink.table.factories.TableFactory</exclude>
                                     </excludes>
                                 </filter>
                             </filters>
