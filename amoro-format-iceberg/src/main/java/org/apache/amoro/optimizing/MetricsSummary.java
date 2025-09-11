@@ -82,11 +82,11 @@ public class MetricsSummary {
     metricsSummary.rewriteDataRecordCnt =
         Long.parseLong(summary.getOrDefault(INPUT_DATA_RECORDS, "0"));
     metricsSummary.rewritePosDataSize =
-        Long.parseLong(summary.getOrDefault(INPUT_POS_DELETE_SIZE, "0"));
+        Long.parseLong(summary.getOrDefault(INPUT_READ_ONLY_DATA_SIZE, "0"));
     metricsSummary.rewritePosDataFileCnt =
-        Integer.parseInt(summary.getOrDefault(INPUT_POS_DELETE_FILES, "0"));
+        Integer.parseInt(summary.getOrDefault(INPUT_READ_ONLY_DATA_FILES, "0"));
     metricsSummary.rewritePosDataRecordCnt =
-        Long.parseLong(summary.getOrDefault(INPUT_POS_DELETE_RECORDS, "0"));
+        Long.parseLong(summary.getOrDefault(INPUT_READ_ONLY_DATA_RECORDS, "0"));
     metricsSummary.equalityDeleteSize =
         Long.parseLong(summary.getOrDefault(INPUT_EQ_DELETE_SIZE, "0"));
     metricsSummary.eqDeleteFileCnt =
