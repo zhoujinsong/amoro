@@ -361,8 +361,6 @@ public class TableProperties {
           CatalogMetaProperties.AUTO_CREATE_TAG_PREFIX,
           // mixed format reading config keys
           TableProperties.SPLIT_OPEN_FILE_COST,
-          TableProperties.SPLIT_LOOKBACK,
-          TableProperties.SPLIT_SIZE,
           // mixed format writing config keys
           TableProperties.UPSERT_ENABLED,
           // mixed-hive config keys
