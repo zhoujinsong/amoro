@@ -121,11 +121,14 @@ public abstract class AbstractMergeDataReader<T> extends AbstractKeyedDataReader
                   return record;
                 }
               });
+      return CloseableIterable.concat(
+              Lists.newArrayList(
+                  baseRecords, CloseableIterable.withNoopClose(changeMap.valuesIterable())))
+          .iterator();
+    } else {
+      return baseRecords.iterator();
     }
-    return CloseableIterable.concat(
-            Lists.newArrayList(
-                baseRecords, CloseableIterable.withNoopClose(changeMap.valuesIterable())))
-        .iterator();
+
   }
 
   @Override
