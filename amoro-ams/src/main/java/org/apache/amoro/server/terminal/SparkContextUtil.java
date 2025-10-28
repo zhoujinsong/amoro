@@ -87,7 +87,7 @@ public class SparkContextUtil {
           sparkCatalogPrefix = "spark.sql.catalog.spark_catalog";
           catalogClassName = MIXED_FORMAT_SESSION_CATALOG;
         }
-        sparkConf.put(sparkCatalogPrefix + ".url", uri);
+        sparkConf.put(sparkCatalogPrefix + ".ams.uri", uri);
       } else if ("unified".equalsIgnoreCase(connector)) {
         catalogClassName = UNIFIED_CATALOG;
         String type =
@@ -99,7 +99,7 @@ public class SparkContextUtil {
           sparkCatalogPrefix = "spark.sql.catalog" + catalog;
           catalogClassName = UNIFIED_SESSION_CATALOG;
         }
-        sparkConf.put(sparkCatalogPrefix + ".uri", uri);
+        sparkConf.put(sparkCatalogPrefix + ".ams.uri", uri);
       } else {
         catalogClassName = "iceberg".equalsIgnoreCase(connector) ? ICEBERG_CATALOG : PAIMON_CATALOG;
         Map<String, String> properties =
