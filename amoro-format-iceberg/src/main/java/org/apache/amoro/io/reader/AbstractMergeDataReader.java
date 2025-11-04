@@ -128,7 +128,6 @@ public abstract class AbstractMergeDataReader<T> extends AbstractKeyedDataReader
     } else {
       return baseRecords.iterator();
     }
-
   }
 
   @Override
