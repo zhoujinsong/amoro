@@ -32,6 +32,7 @@ public class OptimizerProperties {
   public static final String OPTIMIZER_EXECUTION_PARALLEL = "execution-parallel";
   public static final String OPTIMIZER_MEMORY_SIZE = "memory-size";
   public static final String OPTIMIZER_GROUP_NAME = "group-name";
+  public static final String OPTIMIZER_GROUP_MIN_PARALLELISM = "min-parallelism";
   public static final String OPTIMIZER_HEART_BEAT_INTERVAL = "heart-beat-interval";
   public static final String OPTIMIZER_EXTEND_DISK_STORAGE = "extend-disk-storage";
   public static final boolean OPTIMIZER_EXTEND_DISK_STORAGE_DEFAULT = false;
@@ -39,4 +40,13 @@ public class OptimizerProperties {
   public static final String OPTIMIZER_MEMORY_STORAGE_SIZE = "memory-storage-size";
   public static final String MAX_INPUT_FILE_SIZE_PER_THREAD = "max-input-file-size-per-thread";
   public static final Long MAX_INPUT_FILE_SIZE_PER_THREAD_DEFAULT = 512 * 1024 * 1024L; // 512MB
+  public static final String OPTIMIZER_CACHE_ENABLED = "cache-enabled";
+  public static final boolean OPTIMIZER_CACHE_ENABLED_DEFAULT = false;
+  public static final String OPTIMIZER_CACHE_MAX_ENTRY_SIZE = "cache-max-entry-size";
+  public static final String OPTIMIZER_CACHE_MAX_ENTRY_SIZE_DEFAULT = "64mb";
+  public static final String OPTIMIZER_CACHE_MAX_TOTAL_SIZE = "cache-max-total-size";
+  public static final String OPTIMIZER_CACHE_MAX_TOTAL_SIZE_DEFAULT = "128mb";
+  public static final String OPTIMIZER_CACHE_TIMEOUT = "cache-timeout";
+  public static final String OPTIMIZER_CACHE_TIMEOUT_DEFAULT = "10min";
+  public static final String OPTIMIZER_MASTER_SLAVE_MODE_ENABLED = "master-slave-mode-enabled";
 }

@@ -31,6 +31,8 @@ import org.apache.amoro.config.DataExpirationConfig;
 import org.apache.amoro.data.ChangeAction;
 import org.apache.amoro.data.DataFileType;
 import org.apache.amoro.data.PrimaryKeyedFile;
+import org.apache.amoro.formats.iceberg.maintainer.IcebergTableMaintainer;
+import org.apache.amoro.formats.iceberg.maintainer.MixedTableMaintainer;
 import org.apache.amoro.io.MixedDataTestHelpers;
 import org.apache.amoro.optimizing.scan.KeyedTableFileScanHelper;
 import org.apache.amoro.optimizing.scan.TableFileScanHelper;
@@ -144,6 +146,38 @@ public class TestDataExpire extends ExecutorTestBase {
             PrimaryKeySpec.noPrimaryKey(),
             PartitionSpec.unpartitioned(),
             getDefaultProp())
+      },
+      // Mixed format partitioned by date type
+      {
+        new BasicCatalogTestHelper(TableFormat.MIXED_ICEBERG),
+        new BasicTableTestHelper(TABLE_SCHEMA3, PRIMARY_KEY_SPEC, SPEC3, getDefaultProp())
+      },
+      {
+        new BasicCatalogTestHelper(TableFormat.MIXED_ICEBERG),
+        new BasicTableTestHelper(TABLE_SCHEMA3, PRIMARY_KEY_SPEC, SPEC4, getDefaultProp())
+      },
+      {
+        new BasicCatalogTestHelper(TableFormat.MIXED_ICEBERG),
+        new BasicTableTestHelper(
+            TABLE_SCHEMA3, PRIMARY_KEY_SPEC, PartitionSpec.unpartitioned(), getDefaultProp())
+      },
+      {
+        new BasicCatalogTestHelper(TableFormat.MIXED_ICEBERG),
+        new BasicTableTestHelper(
+            TABLE_SCHEMA3, PrimaryKeySpec.noPrimaryKey(), SPEC3, getDefaultProp())
+      },
+      {
+        new BasicCatalogTestHelper(TableFormat.MIXED_ICEBERG),
+        new BasicTableTestHelper(
+            TABLE_SCHEMA3, PrimaryKeySpec.noPrimaryKey(), SPEC4, getDefaultProp())
+      },
+      {
+        new BasicCatalogTestHelper(TableFormat.MIXED_ICEBERG),
+        new BasicTableTestHelper(
+            TABLE_SCHEMA3,
+            PrimaryKeySpec.noPrimaryKey(),
+            PartitionSpec.unpartitioned(),
+            getDefaultProp())
       }
     };
   }
@@ -164,6 +198,19 @@ public class TestDataExpire extends ExecutorTestBase {
 
   public static final PartitionSpec SPEC2 =
       PartitionSpec.builderFor(TABLE_SCHEMA2).identity("op_time").build();
+
+  public static final Schema TABLE_SCHEMA3 =
+      new Schema(
+          Types.NestedField.required(1, "id", Types.IntegerType.get()),
+          Types.NestedField.required(2, "name", Types.StringType.get()),
+          Types.NestedField.required(3, "ts", Types.LongType.get()),
+          Types.NestedField.required(4, "op_time", Types.DateType.get()));
+
+  public static final PartitionSpec SPEC3 =
+      PartitionSpec.builderFor(TABLE_SCHEMA3).identity("op_time").build();
+
+  public static final PartitionSpec SPEC4 =
+      PartitionSpec.builderFor(TABLE_SCHEMA3).day("op_time").build();
 
   public TestDataExpire(CatalogTestHelper catalogTestHelper, TableTestHelper tableTestHelper) {
     super(catalogTestHelper, tableTestHelper);
@@ -198,6 +245,10 @@ public class TestDataExpire extends ExecutorTestBase {
     if (tableTestHelper().partitionSpec().isPartitioned()) {
       // retention time is 1 day, expire partitions that order than 2022-01-02
       if (expireByStringDate()) {
+        expected =
+            Lists.newArrayList(
+                createRecord(2, "222", parseMillis("2022-01-03T12:00:00"), "2022-01-03T12:00:00"));
+      } else if (expireByDate()) {
         expected =
             Lists.newArrayList(
                 createRecord(2, "222", parseMillis("2022-01-03T12:00:00"), "2022-01-03T12:00:00"));
@@ -242,7 +293,8 @@ public class TestDataExpire extends ExecutorTestBase {
 
     // expire partitions that order than 2022-01-02 18:00:00.000
     DataExpirationConfig config = parseDataExpirationConfig(keyedTable);
-    MixedTableMaintainer tableMaintainer = new MixedTableMaintainer(keyedTable, null);
+    MixedTableMaintainer tableMaintainer =
+        new MixedTableMaintainer(keyedTable, TestTableMaintainerContext.of(keyedTable));
     tableMaintainer.expireDataFrom(
         config,
         LocalDateTime.parse("2022-01-03T18:00:00.000")
@@ -256,6 +308,8 @@ public class TestDataExpire extends ExecutorTestBase {
     if (tableTestHelper().partitionSpec().isPartitioned()) {
       if (expireByStringDate()) {
         assertScanResult(scanAfterExpire, 1, 0);
+      } else if (expireByDate()) {
+        assertScanResult(scanAfterExpire, 1, 0);
       } else {
         assertScanResult(scanAfterExpire, 3, 0);
       }
@@ -267,6 +321,10 @@ public class TestDataExpire extends ExecutorTestBase {
     List<Record> expected;
     if (tableTestHelper().partitionSpec().isPartitioned()) {
       if (expireByStringDate()) {
+        expected =
+            Lists.newArrayList(
+                createRecord(2, "222", parseMillis("2022-01-03T12:00:00"), "2022-01-03T12:00:00"));
+      } else if (expireByDate()) {
         expected =
             Lists.newArrayList(
                 createRecord(2, "222", parseMillis("2022-01-03T12:00:00"), "2022-01-03T12:00:00"));
@@ -325,7 +383,8 @@ public class TestDataExpire extends ExecutorTestBase {
 
     // expire partitions that order than 2022-01-02 18:00:00.000
     DataExpirationConfig config = parseDataExpirationConfig(keyedTable);
-    MixedTableMaintainer mixedTableMaintainer = new MixedTableMaintainer(getMixedTable(), null);
+    MixedTableMaintainer mixedTableMaintainer =
+        new MixedTableMaintainer(getMixedTable(), TestTableMaintainerContext.of(getMixedTable()));
     mixedTableMaintainer.expireDataFrom(
         config,
         LocalDateTime.parse("2022-01-03T18:00:00.000")
@@ -373,6 +432,10 @@ public class TestDataExpire extends ExecutorTestBase {
       expected =
           Lists.newArrayList(
               createRecord(2, "222", parseMillis("2022-01-03T12:00:00"), "2022-01-03T12:00:00"));
+    } else if (expireByDate()) {
+      expected =
+          Lists.newArrayList(
+              createRecord(2, "222", parseMillis("2022-01-03T12:00:00"), "2022-01-03T12:00:00"));
     } else {
       expected =
           Lists.newArrayList(
@@ -395,14 +458,18 @@ public class TestDataExpire extends ExecutorTestBase {
     if (getTestFormat().equals(TableFormat.ICEBERG)) {
       Table table = getMixedTable().asUnkeyedTable();
       IcebergTableMaintainer icebergTableMaintainer =
-          new IcebergTableMaintainer(table, getMixedTable().id(), null);
+          new IcebergTableMaintainer(
+              table,
+              getMixedTable().id(),
+              TestTableMaintainerContext.of(getMixedTable().asUnkeyedTable()));
       Types.NestedField field = table.schema().findField(config.getExpirationField());
       long lastSnapshotTime = table.currentSnapshot().timestampMillis();
       long lastCommitTime = icebergTableMaintainer.expireBaseOnRule(config, field).toEpochMilli();
       Assert.assertEquals(lastSnapshotTime, lastCommitTime);
     } else {
       MixedTable mixedTable = getMixedTable();
-      MixedTableMaintainer mixedTableMaintainer = new MixedTableMaintainer(mixedTable, null);
+      MixedTableMaintainer mixedTableMaintainer =
+          new MixedTableMaintainer(mixedTable, TestTableMaintainerContext.of(mixedTable));
       Types.NestedField field = getMixedTable().schema().findField(config.getExpirationField());
 
       long lastSnapshotTime;
@@ -429,7 +496,10 @@ public class TestDataExpire extends ExecutorTestBase {
     if (getTestFormat().equals(TableFormat.ICEBERG)) {
       Table table = getMixedTable().asUnkeyedTable();
       IcebergTableMaintainer icebergTableMaintainer =
-          new IcebergTableMaintainer(table, getMixedTable().id(), null);
+          new IcebergTableMaintainer(
+              table,
+              getMixedTable().id(),
+              TestTableMaintainerContext.of(getMixedTable().asUnkeyedTable()));
       Types.NestedField field = table.schema().findField(config.getExpirationField());
       icebergTableMaintainer.expireDataFrom(
           config,
@@ -441,7 +511,8 @@ public class TestDataExpire extends ExecutorTestBase {
                           getMixedTable().schema().findField(config.getExpirationField())))
                   .toInstant());
     } else {
-      MixedTableMaintainer mixedTableMaintainer = new MixedTableMaintainer(getMixedTable(), null);
+      MixedTableMaintainer mixedTableMaintainer =
+          new MixedTableMaintainer(getMixedTable(), TestTableMaintainerContext.of(getMixedTable()));
       Types.NestedField field = getMixedTable().schema().findField(config.getExpirationField());
       mixedTableMaintainer.expireDataFrom(
           config,
@@ -471,7 +542,7 @@ public class TestDataExpire extends ExecutorTestBase {
 
   @Test
   public void testExpireByPartitionWhenMetricsModeIsNone() {
-    assumeTrue(getMixedTable().format().in(TableFormat.MIXED_ICEBERG, TableFormat.ICEBERG));
+    assumeTrue(getTestFormat().in(TableFormat.MIXED_ICEBERG, TableFormat.ICEBERG));
 
     getMixedTable()
         .updateProperties()
@@ -503,7 +574,8 @@ public class TestDataExpire extends ExecutorTestBase {
     assertScanResult(scan, 1, 0);
 
     DataExpirationConfig config = parseDataExpirationConfig(testTable);
-    MixedTableMaintainer mixedTableMaintainer = new MixedTableMaintainer(getMixedTable(), null);
+    MixedTableMaintainer mixedTableMaintainer =
+        new MixedTableMaintainer(getMixedTable(), TestTableMaintainerContext.of(getMixedTable()));
     mixedTableMaintainer.expireDataFrom(
         config,
         LocalDateTime.parse("2024-01-01T00:00:00.000")
@@ -549,6 +621,9 @@ public class TestDataExpire extends ExecutorTestBase {
                 .toInstant(ZoneOffset.UTC)
                 .toEpochMilli();
         break;
+      case DATE:
+        time = LocalDateTime.parse(opTime).atZone(ZoneOffset.UTC).toLocalDate();
+        break;
       default:
         time = opTime;
     }
@@ -580,7 +655,8 @@ public class TestDataExpire extends ExecutorTestBase {
 
   protected List<Record> readSortedKeyedRecords(KeyedTable keyedTable) {
     return tableTestHelper()
-        .readKeyedTable(keyedTable, Expressions.alwaysTrue(), null, false, false).stream()
+        .readKeyedTable(keyedTable, Expressions.alwaysTrue(), null, false, false)
+        .stream()
         .sorted(Comparator.comparing(o -> o.get(0, Integer.class)))
         .collect(Collectors.toList());
   }
@@ -636,5 +712,191 @@ public class TestDataExpire extends ExecutorTestBase {
   private static DataExpirationConfig parseDataExpirationConfig(MixedTable table) {
     Map<String, String> properties = table.properties();
     return TableConfigurations.parseDataExpirationConfig(properties);
+  }
+
+  private boolean expireByDate() {
+    String expireField =
+        CompatiblePropertyUtil.propertyAsString(
+            getMixedTable().properties(), TableProperties.DATA_EXPIRATION_FIELD, "");
+    Types.NestedField field = getMixedTable().schema().findField(expireField);
+    return field != null && field.type().typeId().equals(Type.TypeID.DATE);
+  }
+
+  @Test
+  public void testDateTypeBoundaryConditions() {
+    assumeTrue(expireByDate());
+
+    DataExpirationConfig config = parseDataExpirationConfig(getMixedTable());
+    Types.NestedField field = getMixedTable().schema().findField(config.getExpirationField());
+    List<Record> records =
+        Lists.newArrayList(
+            createRecord(1, "111", parseMillis("2022-01-03T00:00:00"), "2022-01-03T00:00:00"),
+            createRecord(2, "222", parseMillis("2022-01-03T00:00:01"), "2022-01-03T00:00:01"),
+            createRecord(3, "333", parseMillis("2022-01-03T23:59:59"), "2022-01-03T23:59:59"),
+            createRecord(4, "444", parseMillis("2022-01-04T00:00:00"), "2022-01-04T00:00:00"));
+
+    records.forEach(
+        r ->
+            OptimizingTestHelpers.appendBase(
+                getMixedTable(),
+                tableTestHelper()
+                    .writeBaseStore(getMixedTable(), 0, Lists.newArrayList(r), false)));
+
+    getMaintainerAndExpire(config, "2022-01-04T12:00:00.000");
+
+    List<Record> result = readSortedBaseRecords(getMixedTable());
+
+    List<Record> expected;
+    if (getMixedTable().spec().isPartitioned()) {
+      expected =
+          Lists.newArrayList(
+              createRecord(4, "444", parseMillis("2022-01-04T00:00:00"), "2022-01-04T00:00:00"));
+
+    } else {
+      expected =
+          Lists.newArrayList(
+              createRecord(1, "111", parseMillis("2022-01-03T00:00:00"), "2022-01-03T00:00:00"),
+              createRecord(2, "222", parseMillis("2022-01-03T00:00:01"), "2022-01-03T00:00:01"),
+              createRecord(3, "333", parseMillis("2022-01-03T23:59:59"), "2022-01-03T23:59:59"),
+              createRecord(4, "444", parseMillis("2022-01-04T00:00:00"), "2022-01-04T00:00:00"));
+    }
+
+    Assert.assertEquals(expected, result);
+  }
+
+  @Test
+  public void testDateTypeBoundaryConditionsFileLevel() {
+    assumeTrue(expireByDate());
+
+    getMixedTable()
+        .updateProperties()
+        .set(TableProperties.DATA_EXPIRATION_LEVEL, DataExpirationConfig.ExpireLevel.FILE.name())
+        .commit();
+
+    List<Record> records =
+        Lists.newArrayList(
+            createRecord(1, "111", parseMillis("2022-01-03T00:00:00"), "2022-01-03T00:00:00"),
+            createRecord(2, "222", parseMillis("2022-01-03T00:00:01"), "2022-01-03T00:00:01"),
+            createRecord(3, "333", parseMillis("2022-01-03T23:59:59"), "2022-01-03T23:59:59"),
+            createRecord(4, "444", parseMillis("2022-01-04T00:00:00"), "2022-01-04T00:00:00"));
+
+    records.forEach(
+        r ->
+            OptimizingTestHelpers.appendBase(
+                getMixedTable(),
+                tableTestHelper()
+                    .writeBaseStore(getMixedTable(), 0, Lists.newArrayList(r), false)));
+
+    DataExpirationConfig config = parseDataExpirationConfig(getMixedTable());
+    getMaintainerAndExpire(config, "2022-01-04T12:00:00.000");
+
+    List<Record> result = readSortedBaseRecords(getMixedTable());
+    List<Record> expected =
+        Lists.newArrayList(
+            createRecord(4, "444", parseMillis("2022-01-04T00:00:00"), "2022-01-04T00:00:00"));
+
+    Assert.assertEquals(expected, result);
+  }
+
+  @Test
+  public void testDateTypeBoundaryConditionsPartitionLevel() {
+    assumeTrue(expireByDate() && tableTestHelper().partitionSpec().isPartitioned());
+
+    List<Record> records =
+        Lists.newArrayList(
+            createRecord(1, "111", parseMillis("2022-01-03T00:00:00"), "2022-01-03T00:00:00"),
+            createRecord(2, "222", parseMillis("2022-01-03T23:59:59"), "2022-01-03T23:59:59"),
+            createRecord(3, "333", parseMillis("2022-01-04T00:00:00"), "2022-01-04T00:00:00"),
+            createRecord(4, "444", parseMillis("2022-01-04T23:59:59"), "2022-01-04T23:59:59"));
+
+    OptimizingTestHelpers.appendBase(
+        getMixedTable(), tableTestHelper().writeBaseStore(getMixedTable(), 0, records, false));
+
+    DataExpirationConfig config = parseDataExpirationConfig(getMixedTable());
+    getMaintainerAndExpire(config, "2022-01-05T12:00:00.000");
+
+    List<Record> result = readSortedBaseRecords(getMixedTable());
+
+    Assert.assertEquals(result.size(), 0);
+  }
+
+  @Test
+  public void testDateTypeBoundaryConditionsKeyedTable() {
+    assumeTrue(expireByDate() && isKeyedTable());
+
+    KeyedTable keyedTable = getMixedTable().asKeyedTable();
+
+    List<Record> baseRecords =
+        Lists.newArrayList(
+            createRecord(1, "111", parseMillis("2022-01-03T00:00:00"), "2022-01-03T00:00:00"),
+            createRecord(2, "222", parseMillis("2022-01-04T00:00:00"), "2022-01-04T00:00:00"));
+    OptimizingTestHelpers.appendBase(
+        keyedTable, tableTestHelper().writeBaseStore(keyedTable, 0, baseRecords, false));
+
+    List<Record> changeRecords =
+        Lists.newArrayList(
+            createRecord(3, "333", parseMillis("2022-01-03T23:59:59"), "2022-01-03T23:59:59"),
+            createRecord(4, "444", parseMillis("2022-01-04T00:00:01"), "2022-01-04T00:00:01"));
+    OptimizingTestHelpers.appendChange(
+        keyedTable,
+        tableTestHelper()
+            .writeChangeStore(keyedTable, 1L, ChangeAction.INSERT, changeRecords, false));
+
+    DataExpirationConfig config = parseDataExpirationConfig(keyedTable);
+    MixedTableMaintainer tableMaintainer =
+        new MixedTableMaintainer(keyedTable, TestTableMaintainerContext.of(keyedTable));
+    tableMaintainer.expireDataFrom(
+        config,
+        LocalDateTime.parse("2022-01-04T12:00:00.000")
+            .atZone(
+                IcebergTableMaintainer.getDefaultZoneId(
+                    keyedTable.schema().findField(config.getExpirationField())))
+            .toInstant());
+
+    List<Record> records = readSortedKeyedRecords(keyedTable);
+    List<Record> expected;
+    if (getMixedTable().spec().isPartitioned()) {
+      expected =
+          Lists.newArrayList(
+              createRecord(2, "222", parseMillis("2022-01-04T00:00:00"), "2022-01-04T00:00:00"),
+              createRecord(4, "444", parseMillis("2022-01-04T00:00:01"), "2022-01-04T00:00:01"));
+    } else {
+      expected =
+          Lists.newArrayList(
+              createRecord(1, "111", parseMillis("2022-01-03T00:00:00"), "2022-01-03T00:00:00"),
+              createRecord(2, "222", parseMillis("2022-01-04T00:00:00"), "2022-01-04T00:00:00"),
+              createRecord(3, "333", parseMillis("2022-01-03T23:59:59"), "2022-01-03T23:59:59"),
+              createRecord(4, "444", parseMillis("2022-01-04T00:00:01"), "2022-01-04T00:00:01"));
+    }
+
+    Assert.assertEquals(expected, records);
+  }
+
+  @Test
+  public void testDateTypeCrossDateBoundaryScenarios() {
+    assumeTrue(expireByDate());
+
+    List<Record> records =
+        Lists.newArrayList(
+            createRecord(1, "111", parseMillis("2022-01-31T23:59:59"), "2022-01-31T23:59:59"),
+            createRecord(2, "222", parseMillis("2022-02-01T00:00:00"), "2022-02-01T00:00:00"),
+            createRecord(3, "333", parseMillis("2021-12-31T23:59:59"), "2021-12-31T23:59:59"),
+            createRecord(4, "444", parseMillis("2022-01-01T00:00:00"), "2022-01-01T00:00:00"),
+            createRecord(5, "555", parseMillis("2020-02-29T12:00:00"), "2020-02-29T12:00:00"),
+            createRecord(6, "666", parseMillis("2020-03-01T00:00:00"), "2020-03-01T00:00:00"));
+
+    records.forEach(
+        r ->
+            OptimizingTestHelpers.appendBase(
+                getMixedTable(),
+                tableTestHelper()
+                    .writeBaseStore(getMixedTable(), 0, Lists.newArrayList(r), false)));
+
+    DataExpirationConfig config = parseDataExpirationConfig(getMixedTable());
+    getMaintainerAndExpire(config, "2022-02-02T12:00:00.000");
+
+    List<Record> result = readSortedBaseRecords(getMixedTable());
+
+    Assert.assertEquals(result.size(), 0);
   }
 }

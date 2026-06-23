@@ -84,12 +84,19 @@ public abstract class PeriodicTableScheduler extends RuntimeHandlerChain {
         .forEach(
             tableRuntime -> {
               if (scheduledTables.add(tableRuntime.getTableIdentifier())) {
-                executor.schedule(
-                    () -> executeTask(tableRuntime), getStartDelay(), TimeUnit.MILLISECONDS);
+                scheduleTableExecution(tableRuntime, getStartDelay());
               }
             });
 
     logger.info("Table executor {} initialized", getClass().getSimpleName());
+  }
+
+  private void scheduleTableExecution(TableRuntime tableRuntime, long delay) {
+    executor.schedule(() -> executeTask(tableRuntime), delay, TimeUnit.MILLISECONDS);
+    logger.debug(
+        "Scheduled execution for table {} with delay {} ms",
+        tableRuntime.getTableIdentifier(),
+        delay);
   }
 
   private void executeTask(TableRuntime tableRuntime) {
@@ -97,6 +104,8 @@ public abstract class PeriodicTableScheduler extends RuntimeHandlerChain {
       if (isExecutable(tableRuntime)) {
         execute(tableRuntime);
       }
+    } catch (Exception e) {
+      logger.error("exception when schedule for table: {}", tableRuntime.getTableIdentifier(), e);
     } finally {
       scheduledTables.remove(tableRuntime.getTableIdentifier());
       scheduleIfNecessary(tableRuntime, getNextExecutingTime(tableRuntime));
@@ -147,8 +156,35 @@ public abstract class PeriodicTableScheduler extends RuntimeHandlerChain {
 
   @Override
   protected void doDispose() {
-    executor.shutdownNow();
+
+    gracefulShutdown();
     logger.info("dispose thread pool for threads {}", getThreadName());
+  }
+
+  public void gracefulShutdown() {
+    if (executor == null || executor.isShutdown()) {
+      return;
+    }
+
+    try {
+      // Stop accepting new tasks.
+      executor.shutdown();
+
+      // Wait for the current task to complete, with a maximum waiting time of 30 seconds.
+      if (!executor.awaitTermination(30, TimeUnit.SECONDS)) {
+        // If the timeout occurs, try to cancel the task that is currently being executed.
+        executor.shutdownNow();
+
+        // Wait again for the task response to be cancelled.
+        if (!executor.awaitTermination(30, TimeUnit.SECONDS)) {
+          logger.error("The thread pool failed to close properly.");
+        }
+      }
+    } catch (InterruptedException e) {
+      // Re-cancel the interrupt status of the current thread.
+      Thread.currentThread().interrupt();
+      executor.shutdownNow();
+    }
   }
 
   protected abstract long getExecutorDelay();

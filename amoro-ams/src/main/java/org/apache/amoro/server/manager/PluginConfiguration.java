@@ -25,6 +25,7 @@ import org.apache.amoro.shade.jackson2.com.fasterxml.jackson.databind.JsonNode;
 import org.apache.amoro.utils.JacksonUtil;
 
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.Map;
 
 /** Configuration of a plugin. */
@@ -64,17 +65,27 @@ public class PluginConfiguration {
     return new PluginConfiguration(name, enabled, priority, props);
   }
 
-  /** @return Plugin name. */
+  public static PluginConfiguration emptyConfig(String name) {
+    return new PluginConfiguration(name, true, -1, new HashMap<>());
+  }
+
+  /**
+   * @return Plugin name.
+   */
   public String getName() {
     return name;
   }
 
-  /** @return True if plugin will be installed. */
+  /**
+   * @return True if plugin will be installed.
+   */
   public boolean isEnabled() {
     return enabled;
   }
 
-  /** @return Plugin installation properties. */
+  /**
+   * @return Plugin installation properties.
+   */
   public Map<String, String> getProperties() {
     return Collections.unmodifiableMap(properties);
   }
