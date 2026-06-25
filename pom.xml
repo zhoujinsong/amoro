@@ -922,6 +922,10 @@
                         <artifactId>hive-vector-code-gen</artifactId>
                     </exclusion>
                     <exclusion>
+                        <groupId>org.eclipse.jetty</groupId>
+                        <artifactId>*</artifactId>
+                    </exclusion>
+                    <exclusion>
                         <groupId>org.apache.hive</groupId>
                         <artifactId>spark-client</artifactId>
                     </exclusion>
