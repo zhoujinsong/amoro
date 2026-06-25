@@ -153,6 +153,8 @@ public class GenericMergeDataReader extends AbstractMergeDataReader<Record> {
           }
         case FIXED:
           return ByteBuffer.wrap((byte[]) o);
+        case LIST:
+          return o;
         default:
           return o;
       }
@@ -182,6 +184,8 @@ public class GenericMergeDataReader extends AbstractMergeDataReader<Record> {
           }
         case FIXED:
           return ((ByteBuffer) o).array();
+        case LIST:
+          return o;
         default:
           return o;
       }

@@ -221,6 +221,15 @@ public class SparkMergeFunction extends AbstractMergeFunction<InternalRow> {
             map.put(keyArray[i], valueArray[i]);
           }
           return map;
+        case LIST:
+          ArrayData arrayData = (ArrayData) o;
+          Type elementType = ((Types.ListType) type).elementType();
+          DataType sparkElementType = SparkSchemaUtil.convert(elementType);
+          List<Object> list = Lists.newArrayListWithCapacity(arrayData.numElements());
+          for (int i = 0; i < arrayData.numElements(); i++) {
+            list.add(arrayData.isNullAt(i) ? null : arrayData.get(i, sparkElementType));
+          }
+          return list;
         default:
           return o;
       }
@@ -257,6 +266,9 @@ public class SparkMergeFunction extends AbstractMergeFunction<InternalRow> {
               });
           return new ArrayBasedMapData(
               new GenericArrayData(keyList.toArray()), new GenericArrayData(valueList.toArray()));
+        case LIST:
+          List<Object> srcList = (List<Object>) o;
+          return new GenericArrayData(srcList.toArray());
         default:
           return o;
       }
