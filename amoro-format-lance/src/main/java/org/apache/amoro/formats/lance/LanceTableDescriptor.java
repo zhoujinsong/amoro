@@ -240,13 +240,21 @@ public class LanceTableDescriptor implements FormatTableDescriptor {
   }
 
   @Override
+  public OptimizingProcessInfo getSingleOptimizingProcessInfo(
+      AmoroTable<?> amoroTable, String processId) {
+    return null;
+  }
+
+  @Override
   public Pair<List<OptimizingProcessInfo>, Integer> getOptimizingProcessesInfo(
       AmoroTable<?> amoroTable,
       String type,
       String processCategory,
       ProcessStatus status,
       int limit,
-      int offset) {
+      int offset,
+      String beginTime,
+      String endTime) {
     return Pair.of(Collections.emptyList(), 0);
   }
 
