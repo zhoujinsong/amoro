@@ -203,9 +203,9 @@ INSERT INTO table_runtime_state (table_id,state_key,state_value)
 SELECT table_id,'optimizing_state',
        jsonb_build_object(
         'currentSnapshotId',current_snapshot_id,
-        'currentChangeSnapshotId',current_change_snapshot_id,
-        'lastOptimizedSnapshotId',last_optimized_snapshot_id,
-        'lastOptimizedChangeSnapshotId',last_optimized_change_snapshot_id,
+        'currentChangeSnapshotId',current_change_snapshotId,
+        'lastOptimizedSnapshotId',last_optimized_snapshotId,
+        'lastOptimizedChangeSnapshotId',last_optimized_change_snapshotId,
         'lastMajorOptimizingTime',last_major_optimizing_time,
         'lastFullOptimizingTime',last_full_optimizing_time,
         'lastMinorOptimizingTime',last_minor_optimizing_time)::text
@@ -215,3 +215,24 @@ DROP TABLE IF EXISTS table_runtime_old;
 
 -- ADD bucket_id to table_runtime
 ALTER TABLE table_runtime ADD COLUMN bucket_id varchar(4);
+
+-- ADD external_process_identifier, retry_number, process_parameters to table_runtime
+ALTER TABLE table_process
+ADD COLUMN external_process_identifier varchar(256) DEFAULT NULL,
+ADD COLUMN retry_number int NOT NULL,
+ADD COLUMN process_parameters text;
+
+-- ADD table bucket_assignments for storing assigned info
+CREATE TABLE IF NOT EXISTS bucket_assignments (
+    cluster_name       VARCHAR(64)  NOT NULL,
+    node_key           VARCHAR(256) NOT NULL,
+    server_info_json   TEXT         NULL,
+    assignments_json   TEXT         NULL,
+    last_update_time   BIGINT       NOT NULL DEFAULT 0,
+    PRIMARY KEY (cluster_name, node_key)
+);
+
+CREATE INDEX IF NOT EXISTS idx_bucket_assignments_cluster ON bucket_assignments (cluster_name);
+
+-- ADD node_heartbeat_ts to table bucket_assignments
+ALTER TABLE bucket_assignments ADD COLUMN node_heartbeat_ts BIGINT NOT NULL DEFAULT 0;

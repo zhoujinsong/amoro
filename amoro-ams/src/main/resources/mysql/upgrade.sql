@@ -19,8 +19,6 @@
 -- Update the precision from s level to ms.
 ALTER TABLE `table_runtime` MODIFY COLUMN `optimizing_status_start_time` TIMESTAMP(3) DEFAULT CURRENT_TIMESTAMP(3) COMMENT 'Table optimize status start time';
 
-ALTER TABLE `table_runtime` ADD COLUMN `bucket_id` VARCHAR(4)  DEFAULT NULL COMMENT 'Bucket number to which the record table belongs'
-
 -- Update processId to SnowflakeId
 UPDATE `table_optimizing_process` SET `process_id` = `process_id` /10 << 13;
 UPDATE `task_runtime` SET `process_id` = `process_id` /10 << 13;
@@ -144,9 +142,9 @@ INSERT INTO table_runtime_state
 SELECT
 `table_id`, 'optimizing_state', JSON_OBJECT(
     'currentSnapshotId', `current_snapshot_id`,
-    'currentChangeSnapshotId', `current_change_snapshot_id`,
-    'lastOptimizedSnapshotId', `last_optimized_snapshot_id`,
-    'lastOptimizedChangeSnapshotId', `last_optimized_change_snapshot_id`,
+    'currentChangeSnapshotId', `current_change_snapshotId`,
+    'lastOptimizedSnapshotId', `last_optimized_snapshotId`,
+    'lastOptimizedChangeSnapshotId', `last_optimized_change_snapshotId`,
     'lastMajorOptimizingTime', `last_major_optimizing_time`,
     'lastFullOptimizingTime', `last_full_optimizing_time`,
     'lastMinorOptimizingTime', `last_minor_optimizing_time`
@@ -154,3 +152,26 @@ SELECT
 FROM table_runtime_old;
 
 DROP TABLE IF EXISTS table_runtime_old;
+
+-- ADD bucket_id to table_runtime
+ALTER TABLE `table_runtime` ADD COLUMN `bucket_id` VARCHAR(4)  DEFAULT NULL COMMENT 'Bucket number to which the record table belongs';
+
+-- ADD external_process_identifier, retry_number, process_parameters to table_runtime
+ALTER TABLE `table_process`
+ADD COLUMN `external_process_identifier` varchar(256) DEFAULT NULL COMMENT 'Table optimizing external process identifier',
+ADD COLUMN `retry_number` int(11) NOT NULL DEFAULT 0 COMMENT 'Retry times',
+ADD COLUMN `process_parameters` mediumtext COMMENT 'Table process parameters';
+
+-- ADD table bucket_assignments for storing assigned info
+CREATE TABLE IF NOT EXISTS bucket_assignments (
+    cluster_name       VARCHAR(64)   NOT NULL COMMENT 'AMS cluster name',
+    node_key           VARCHAR(256) NOT NULL COMMENT 'Node key (host:thriftBindPort)',
+    server_info_json   TEXT         NULL COMMENT 'JSON encoded AmsServerInfo',
+    assignments_json   TEXT         NULL COMMENT 'JSON array of bucket IDs',
+    last_update_time   BIGINT       NOT NULL DEFAULT 0 COMMENT 'Last update timestamp (ms since epoch)',
+    PRIMARY KEY (cluster_name, node_key)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='Bucket ID assignments per AMS node for master-slave mode';
+
+-- ADD node_heartbeat_ts to table bucket_assignments
+ALTER TABLE `bucket_assignments` ADD COLUMN `node_heartbeat_ts` BIGINT NOT NULL DEFAULT 0 COMMENT 'Per-node heartbeat timestamp updated only by the owning node (ms since epoch)';
+

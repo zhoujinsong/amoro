@@ -21,7 +21,6 @@ package org.apache.amoro.optimizing.plan;
 import org.apache.amoro.ServerTableIdentifier;
 import org.apache.amoro.config.OptimizingConfig;
 import org.apache.amoro.optimizing.HealthScoreInfo;
-import org.apache.amoro.optimizing.OptimizingInputProperties;
 import org.apache.amoro.optimizing.OptimizingType;
 import org.apache.amoro.optimizing.RewriteFilesInput;
 import org.apache.amoro.optimizing.RewriteStageTask;
@@ -52,6 +51,7 @@ public abstract class AbstractPartitionPlan implements PartitionEvaluator {
   protected final ServerTableIdentifier identifier;
   protected final long lastMinorOptimizingTime;
   protected final long lastFullOptimizingTime;
+  protected final long lastMajorOptimizingTime;
   private CommonPartitionEvaluator evaluator;
   private TaskSplitter taskSplitter;
   protected MixedTable tableObject;
@@ -83,7 +83,8 @@ public abstract class AbstractPartitionPlan implements PartitionEvaluator {
       Pair<Integer, StructLike> partition,
       long planTime,
       long lastMinorOptimizingTime,
-      long lastFullOptimizingTime) {
+      long lastFullOptimizingTime,
+      long lastMajorOptimizingTime) {
     this.identifier = identifier;
     this.partition = partition;
     this.tableObject = table;
@@ -91,6 +92,7 @@ public abstract class AbstractPartitionPlan implements PartitionEvaluator {
     this.planTime = planTime;
     this.lastMinorOptimizingTime = lastMinorOptimizingTime;
     this.lastFullOptimizingTime = lastFullOptimizingTime;
+    this.lastMajorOptimizingTime = lastMajorOptimizingTime;
   }
 
   @Override
@@ -107,7 +109,13 @@ public abstract class AbstractPartitionPlan implements PartitionEvaluator {
 
   protected CommonPartitionEvaluator buildEvaluator() {
     return new CommonPartitionEvaluator(
-        identifier, config, partition, planTime, lastMinorOptimizingTime, lastFullOptimizingTime);
+        identifier,
+        config,
+        partition,
+        planTime,
+        lastMinorOptimizingTime,
+        lastFullOptimizingTime,
+        lastMajorOptimizingTime);
   }
 
   @Override
@@ -168,7 +176,7 @@ public abstract class AbstractPartitionPlan implements PartitionEvaluator {
 
   protected abstract TaskSplitter buildTaskSplitter();
 
-  protected abstract OptimizingInputProperties buildTaskProperties();
+  protected abstract Map<String, String> buildTaskProperties();
 
   protected void markSequence(long sequence) {
     if (fromSequence == null || fromSequence > sequence) {
@@ -310,7 +318,7 @@ public abstract class AbstractPartitionPlan implements PartitionEvaluator {
       options.put(key, value);
     }
 
-    public RewriteStageTask buildTask(OptimizingInputProperties properties) {
+    public RewriteStageTask buildTask(Map<String, String> properties) {
       Set<ContentFile<?>> readOnlyDeleteFiles = Sets.newHashSet();
       Set<ContentFile<?>> rewriteDeleteFiles = Sets.newHashSet();
       for (ContentFile<?> deleteFile : deleteFiles) {
@@ -331,8 +339,7 @@ public abstract class AbstractPartitionPlan implements PartitionEvaluator {
       PartitionSpec spec =
           MixedTableUtil.getMixedTablePartitionSpecById(tableObject, partition.first());
       String partitionPath = spec.partitionToPath(partition.second());
-      return new RewriteStageTask(
-          identifier.getId(), partitionPath, input, properties.getProperties());
+      return new RewriteStageTask(identifier.getId(), partitionPath, input, properties);
     }
   }
 

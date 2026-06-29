@@ -24,7 +24,7 @@ import org.apache.amoro.data.DataFileType;
 import org.apache.amoro.data.PrimaryKeyedFile;
 import org.apache.amoro.hive.optimizing.MixedHiveRewriteExecutorFactory;
 import org.apache.amoro.hive.utils.HiveTableUtil;
-import org.apache.amoro.optimizing.OptimizingInputProperties;
+import org.apache.amoro.optimizing.TaskProperties;
 import org.apache.amoro.optimizing.plan.CommonPartitionEvaluator;
 import org.apache.amoro.optimizing.plan.MixedIcebergPartitionPlan;
 import org.apache.amoro.optimizing.plan.PartitionEvaluator;
@@ -52,7 +52,8 @@ public class MixedHivePartitionPlan extends MixedIcebergPartitionPlan {
       String hiveLocation,
       long planTime,
       long lastMinorOptimizingTime,
-      long lastFullOptimizingTime) {
+      long lastFullOptimizingTime,
+      long lastMajorOptimizingTime) {
     super(
         identifier,
         table,
@@ -60,7 +61,8 @@ public class MixedHivePartitionPlan extends MixedIcebergPartitionPlan {
         partition,
         planTime,
         lastMinorOptimizingTime,
-        lastFullOptimizingTime);
+        lastFullOptimizingTime,
+        lastMajorOptimizingTime);
     this.hiveLocation = hiveLocation;
   }
 
@@ -112,17 +114,19 @@ public class MixedHivePartitionPlan extends MixedIcebergPartitionPlan {
         planTime,
         isKeyedTable(),
         lastMinorOptimizingTime,
-        lastFullOptimizingTime);
+        lastFullOptimizingTime,
+        lastMajorOptimizingTime);
   }
 
   @Override
-  protected OptimizingInputProperties buildTaskProperties() {
-    OptimizingInputProperties properties = super.buildTaskProperties();
-    properties.setExecutorFactoryImpl(MixedHiveRewriteExecutorFactory.class.getName());
+  protected Map<String, String> buildTaskProperties() {
+    Map<String, String> properties = super.buildTaskProperties();
+    properties.put(
+        TaskProperties.TASK_EXECUTOR_FACTORY_IMPL, MixedHiveRewriteExecutorFactory.class.getName());
     if (moveFiles2CurrentHiveLocation()) {
-      properties.needMoveFile2HiveLocation();
+      properties.put(TaskProperties.MOVE_FILE_TO_HIVE_LOCATION, "true");
     } else if (evaluator().isFullNecessary()) {
-      properties.setOutputDir(constructCustomHiveSubdirectory());
+      properties.put(TaskProperties.OUTPUT_DIR, constructCustomHiveSubdirectory());
     }
     return properties;
   }
@@ -153,7 +157,8 @@ public class MixedHivePartitionPlan extends MixedIcebergPartitionPlan {
         long planTime,
         boolean keyedTable,
         long lastMinorOptimizingTime,
-        long lastFullOptimizingTime) {
+        long lastFullOptimizingTime,
+        long lastMajorOptimizingTime) {
       super(
           identifier,
           config,
@@ -162,7 +167,8 @@ public class MixedHivePartitionPlan extends MixedIcebergPartitionPlan {
           planTime,
           keyedTable,
           lastMinorOptimizingTime,
-          lastFullOptimizingTime);
+          lastFullOptimizingTime,
+          lastMajorOptimizingTime);
       this.hiveLocation = hiveLocation;
       String optimizedTime =
           partitionProperties.get(HiveTableProperties.PARTITION_PROPERTIES_KEY_TRANSIENT_TIME);

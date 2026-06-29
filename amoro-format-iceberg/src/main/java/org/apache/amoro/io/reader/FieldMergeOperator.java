@@ -19,11 +19,13 @@
 package org.apache.amoro.io.reader;
 
 import org.apache.amoro.shade.guava32.com.google.common.base.Preconditions;
+import org.apache.amoro.shade.guava32.com.google.common.collect.Lists;
 import org.apache.amoro.shade.guava32.com.google.common.collect.Maps;
 import org.apache.amoro.shade.guava32.com.google.common.collect.Sets;
 import org.apache.iceberg.types.Type;
 
 import java.math.BigDecimal;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -42,6 +44,7 @@ public interface FieldMergeOperator extends BiFunction<Object, Object, Object> {
   String BOOL_AND = "bool_and";
   String BOOL_OR = "bool_or";
   String MERGE_MAP = "merge_map";
+  String COLLECT = "collect";
 
   Set<Type.TypeID> NUMBER_TYPES =
       Sets.newHashSet(
@@ -66,6 +69,8 @@ public interface FieldMergeOperator extends BiFunction<Object, Object, Object> {
   Set<Type.TypeID> BOOL_TYPES = Sets.newHashSet(Type.TypeID.BOOLEAN);
 
   Set<Type.TypeID> MAP_TYPES = Sets.newHashSet(Type.TypeID.MAP);
+
+  Set<Type.TypeID> LIST_TYPES = Sets.newHashSet(Type.TypeID.LIST);
 
   abstract class AbstractFieldMergeOperator implements FieldMergeOperator {
     protected final BiFunction<Type, Object, Object> convertFromFunction;
@@ -491,6 +496,57 @@ public interface FieldMergeOperator extends BiFunction<Object, Object, Object> {
     @Override
     Set<Type.TypeID> supportedTypes() {
       return MAP_TYPES;
+    }
+  }
+
+  class Collect extends AbstractFieldMergeOperator {
+
+    private final boolean distinct;
+
+    Collect(
+        Type type,
+        boolean distinct,
+        BiFunction<Type, Object, Object> convertFromFunction,
+        BiFunction<Type, Object, Object> convertToFunction) {
+      super(type, convertFromFunction, convertToFunction);
+      this.distinct = distinct;
+    }
+
+    @Override
+    public Object apply(Object o, Object o2) {
+      if (o == null && o2 == null) {
+        return null;
+      }
+      if (o == null) {
+        return o2;
+      }
+      if (o2 == null) {
+        return o;
+      }
+      if (Objects.requireNonNull(type.typeId()) != Type.TypeID.LIST) {
+        throw new RuntimeException("Unsupported type " + type.typeId().name());
+      }
+      @SuppressWarnings("unchecked")
+      List<Object> a = (List<Object>) convertFromFunction.apply(type, o);
+      @SuppressWarnings("unchecked")
+      List<Object> b = (List<Object>) convertFromFunction.apply(type, o2);
+
+      if (distinct) {
+        Set<Object> set = Sets.newLinkedHashSet();
+        set.addAll(a);
+        set.addAll(b);
+        return convertToFunction.apply(type, Lists.newArrayList(set));
+      } else {
+        List<Object> merged = Lists.newArrayListWithCapacity(a.size() + b.size());
+        merged.addAll(a);
+        merged.addAll(b);
+        return convertToFunction.apply(type, merged);
+      }
+    }
+
+    @Override
+    Set<Type.TypeID> supportedTypes() {
+      return LIST_TYPES;
     }
   }
 }

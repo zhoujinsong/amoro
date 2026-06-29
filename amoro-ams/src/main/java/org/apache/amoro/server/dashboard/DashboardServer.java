@@ -25,17 +25,24 @@ import static io.javalin.apibuilder.ApiBuilder.post;
 import static io.javalin.apibuilder.ApiBuilder.put;
 
 import io.javalin.apibuilder.EndpointGroup;
-import io.javalin.core.security.BasicAuthCredentials;
 import io.javalin.http.ContentType;
 import io.javalin.http.Context;
 import io.javalin.http.HttpCode;
 import io.javalin.http.staticfiles.Location;
 import io.javalin.http.staticfiles.StaticFileConfig;
+import org.apache.amoro.authentication.PasswdAuthenticationProvider;
+import org.apache.amoro.authentication.TokenAuthenticationProvider;
 import org.apache.amoro.config.Configurations;
 import org.apache.amoro.exception.ForbiddenException;
 import org.apache.amoro.exception.SignatureCheckException;
 import org.apache.amoro.server.AmoroManagementConf;
+import org.apache.amoro.server.AmoroServiceContainer;
 import org.apache.amoro.server.RestCatalogService;
+import org.apache.amoro.server.authentication.HttpAuthenticationFactory;
+import org.apache.amoro.server.authorization.AuthorizationRequest;
+import org.apache.amoro.server.authorization.CasbinAuthorizationManager;
+import org.apache.amoro.server.authorization.DashboardPrivilegeMapper;
+import org.apache.amoro.server.authorization.RoleResolver;
 import org.apache.amoro.server.catalog.CatalogManager;
 import org.apache.amoro.server.dashboard.controller.ApiTokenController;
 import org.apache.amoro.server.dashboard.controller.CatalogController;
@@ -63,6 +70,7 @@ import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
+import java.security.Principal;
 import java.util.Objects;
 import java.util.function.Consumer;
 
@@ -71,8 +79,11 @@ public class DashboardServer {
   public static final Logger LOG = LoggerFactory.getLogger(DashboardServer.class);
 
   private static final String AUTH_TYPE_BASIC = "basic";
+  private static final String AUTH_TYPE_JWT = "jwt";
   private static final String X_REQUEST_SOURCE_HEADER = "X-Request-Source";
   private static final String X_REQUEST_SOURCE_WEB = "Web";
+  private static final String LOGIN_REQUIRED_MESSAGE = "Please login first";
+  private static final String NO_PERMISSION_MESSAGE = "No permission";
   private final CatalogController catalogController;
   private final HealthCheckController healthCheckController;
   private final LoginController loginController;
@@ -86,20 +97,25 @@ public class DashboardServer {
   private final OverviewController overviewController;
   private final ApiTokenController apiTokenController;
 
-  private final String authType;
-  private final String basicAuthUser;
-  private final String basicAuthPassword;
+  private final PasswdAuthenticationProvider basicAuthProvider;
+  private final TokenAuthenticationProvider jwtAuthProvider;
+  private final String proxyClientIpHeader;
+  private final CasbinAuthorizationManager authorizationManager;
+  private final DashboardPrivilegeMapper privilegeMapper;
 
   public DashboardServer(
       Configurations serviceConfig,
       CatalogManager catalogManager,
       TableManager tableManager,
       OptimizerManager optimizerManager,
-      TerminalManager terminalManager) {
+      TerminalManager terminalManager,
+      AmoroServiceContainer ams) {
     PlatformFileManager platformFileManager = new PlatformFileManager();
     this.catalogController = new CatalogController(catalogManager, platformFileManager);
-    this.healthCheckController = new HealthCheckController();
-    this.loginController = new LoginController(serviceConfig);
+    this.healthCheckController = new HealthCheckController(ams);
+    RoleResolver roleResolver = new RoleResolver(serviceConfig);
+    this.authorizationManager = new CasbinAuthorizationManager(serviceConfig);
+    this.loginController = new LoginController(serviceConfig, roleResolver, authorizationManager);
     this.optimizerGroupController = new OptimizerGroupController(tableManager, optimizerManager);
     this.optimizerController = new OptimizerController(optimizerManager);
     this.platformFileInfoController = new PlatformFileInfoController(platformFileManager);
@@ -114,10 +130,22 @@ public class DashboardServer {
     this.overviewController = new OverviewController(manager);
     APITokenManager apiTokenManager = new APITokenManager();
     this.apiTokenController = new ApiTokenController(apiTokenManager);
+    this.privilegeMapper = new DashboardPrivilegeMapper();
 
-    this.authType = serviceConfig.get(AmoroManagementConf.HTTP_SERVER_REST_AUTH_TYPE);
-    this.basicAuthUser = serviceConfig.get(AmoroManagementConf.ADMIN_USERNAME);
-    this.basicAuthPassword = serviceConfig.get(AmoroManagementConf.ADMIN_PASSWORD);
+    String authType = serviceConfig.get(AmoroManagementConf.HTTP_SERVER_REST_AUTH_TYPE);
+    this.basicAuthProvider =
+        AUTH_TYPE_BASIC.equalsIgnoreCase(authType)
+            ? HttpAuthenticationFactory.getPasswordAuthenticationProvider(
+                serviceConfig.get(AmoroManagementConf.HTTP_SERVER_AUTH_BASIC_PROVIDER),
+                serviceConfig)
+            : null;
+    this.jwtAuthProvider =
+        AUTH_TYPE_JWT.equalsIgnoreCase(authType)
+            ? HttpAuthenticationFactory.getBearerAuthenticationProvider(
+                serviceConfig.get(AmoroManagementConf.HTTP_SERVER_AUTH_JWT_PROVIDER), serviceConfig)
+            : null;
+    this.proxyClientIpHeader =
+        serviceConfig.get(AmoroManagementConf.HTTP_SERVER_PROXY_CLIENT_IP_HEADER);
   }
 
   private volatile String indexHtml = null;
@@ -240,11 +268,11 @@ public class DashboardServer {
                 "/catalogs/{catalog}/dbs/{db}/tables/{table}/optimizing-processes",
                 tableController::getOptimizingProcesses);
             get(
+                "/catalogs/{catalog}/dbs/{db}/tables/{table}/process-types",
+                tableController::getProcessTypes);
+            get(
                 "/catalogs/{catalog}/dbs/{db}/tables/{table}/optimizing-process",
                 tableController::getOptimizingProcessByProcessId);
-            get(
-                "/catalogs/{catalog}/dbs/{db}/tables/{table}/optimizing-types",
-                tableController::getOptimizingTypes);
             get(
                 "/catalogs/{catalog}/dbs/{db}/tables/{table}/optimizing-processes/{processId}/tasks",
                 tableController::getOptimizingProcessTasks);
@@ -285,6 +313,8 @@ public class DashboardServer {
             get("", tableController::getCatalogs);
             post("", catalogController::createCatalog);
             get("metastore/types", catalogController::getCatalogTypeList);
+            get("metastore/{type}/table-formats", catalogController::getMetastoreTableFormats);
+            get("metastore/{type}/storage-types", catalogController::getMetastoreStorageTypes);
             get("/{catalogName}", catalogController::getCatalogDetail);
             delete("/{catalogName}", catalogController::deleteCatalog);
             put("/{catalogName}", catalogController::updateCatalog);
@@ -392,18 +422,48 @@ public class DashboardServer {
     boolean isWebRequest = X_REQUEST_SOURCE_WEB.equalsIgnoreCase(requestSource);
 
     if (isWebRequest) {
-      if (null == ctx.sessionAttribute("user")) {
-        throw new ForbiddenException("User session attribute is missed for url: " + uriPath);
+      LoginController.SessionInfo user = ctx.sessionAttribute("user");
+      if (user == null) {
+        throw new ForbiddenException(LOGIN_REQUIRED_MESSAGE);
+      }
+      if (authorizationManager.isAuthorizationEnabled()) {
+        AuthorizationRequest request =
+            privilegeMapper
+                .resolve(ctx)
+                .orElseThrow(
+                    () ->
+                        new ForbiddenException(
+                            "No authorization mapping for request: "
+                                + ctx.method()
+                                + " "
+                                + uriPath));
+        if (!authorizationManager.authorize(user.getRoles(), request)) {
+          LOG.warn(
+              "Reject unauthorized request for user {}, URI: {}, method: {}, roles: {}",
+              user.getUserName(),
+              uriPath,
+              ctx.method(),
+              user.getRoles());
+          throw new ForbiddenException(NO_PERMISSION_MESSAGE);
+        }
       }
       return;
     }
-    if (AUTH_TYPE_BASIC.equalsIgnoreCase(authType)) {
-      BasicAuthCredentials cred = ctx.basicAuthCredentials();
-      if (!(basicAuthUser.equals(cred.component1())
-          && basicAuthPassword.equals(cred.component2()))) {
-        throw new SignatureCheckException(
-            "Failed to authenticate via basic authentication for url:" + uriPath);
+    if (null != basicAuthProvider || null != jwtAuthProvider) {
+      Principal authPrincipal;
+      if (null != basicAuthProvider) {
+        authPrincipal =
+            basicAuthProvider.authenticate(
+                HttpAuthenticationFactory.getPasswordCredential(ctx, proxyClientIpHeader));
+      } else {
+        authPrincipal =
+            jwtAuthProvider.authenticate(
+                HttpAuthenticationFactory.getBearerTokenCredential(ctx, proxyClientIpHeader));
       }
+      LOG.info(
+          "Authenticated principal: {}, URI: {}",
+          authPrincipal != null ? authPrincipal.getName() : "null",
+          uriPath);
     } else {
       apiTokenController.checkApiToken(ctx);
     }
@@ -415,7 +475,7 @@ public class DashboardServer {
       if (!ctx.req.getRequestURI().startsWith("/api/ams")) {
         ctx.html(getIndexFileContent());
       } else {
-        ctx.json(new ErrorResponse(HttpCode.FORBIDDEN, "Please login first", ""));
+        ctx.json(new ErrorResponse(HttpCode.FORBIDDEN, e.getMessage(), ""));
       }
     } else if (e instanceof SignatureCheckException) {
       ctx.json(new ErrorResponse(HttpCode.FORBIDDEN, "Signature check failed", ""));

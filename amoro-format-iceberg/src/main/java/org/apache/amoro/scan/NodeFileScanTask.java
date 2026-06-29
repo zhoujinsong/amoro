@@ -41,6 +41,7 @@ public class NodeFileScanTask implements KeyedTableScanTask {
   private List<MixedFileScanTask> insertTasks = new ArrayList<>();
   private List<MixedFileScanTask> deleteTasks = new ArrayList<>();
   private List<MixedFileScanTask> changeTasks = new ArrayList<>();
+  private List<MixedFileScanTask> cachedDataTasks = null;
   private long cost = 0;
   private final long openFileCost = TableProperties.SPLIT_OPEN_FILE_COST_DEFAULT;
   private DataTreeNode treeNode;
@@ -105,9 +106,13 @@ public class NodeFileScanTask implements KeyedTableScanTask {
 
   @Override
   public List<MixedFileScanTask> dataTasks() {
-    return Stream.of(baseTasks, insertTasks, changeTasks)
-        .flatMap(List::stream)
-        .collect(Collectors.toList());
+    if (cachedDataTasks == null) {
+      cachedDataTasks =
+          Stream.of(baseTasks, insertTasks, changeTasks)
+              .flatMap(List::stream)
+              .collect(Collectors.toList());
+    }
+    return cachedDataTasks;
   }
 
   @Override
@@ -116,7 +121,7 @@ public class NodeFileScanTask implements KeyedTableScanTask {
   }
 
   public void addFile(MixedFileScanTask task) {
-
+    cachedDataTasks = null;
     DataFileType fileType = task.fileType();
     if (fileType == null) {
       throw new IllegalArgumentException("file type is null");

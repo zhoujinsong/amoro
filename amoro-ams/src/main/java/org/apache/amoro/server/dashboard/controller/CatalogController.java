@@ -35,10 +35,11 @@ import static org.apache.amoro.properties.CatalogMetaProperties.AUTH_CONFIGS_VAL
 import static org.apache.amoro.properties.CatalogMetaProperties.AUTH_CONFIGS_VALUE_TYPE_SIMPLE;
 import static org.apache.amoro.properties.CatalogMetaProperties.CATALOG_TYPE_AMS;
 import static org.apache.amoro.properties.CatalogMetaProperties.CATALOG_TYPE_CUSTOM;
+import static org.apache.amoro.properties.CatalogMetaProperties.CATALOG_TYPE_FILESYSTEM;
 import static org.apache.amoro.properties.CatalogMetaProperties.CATALOG_TYPE_GLUE;
 import static org.apache.amoro.properties.CatalogMetaProperties.CATALOG_TYPE_HADOOP;
 import static org.apache.amoro.properties.CatalogMetaProperties.CATALOG_TYPE_HIVE;
-import static org.apache.amoro.properties.CatalogMetaProperties.FILE_CONTENT_BASE64_SUFFIX;
+import static org.apache.amoro.properties.CatalogMetaProperties.CATALOG_TYPE_REST;
 import static org.apache.amoro.properties.CatalogMetaProperties.KEY_WAREHOUSE;
 import static org.apache.amoro.properties.CatalogMetaProperties.STORAGE_CONFIGS_KEY_CORE_SITE;
 import static org.apache.amoro.properties.CatalogMetaProperties.STORAGE_CONFIGS_KEY_HDFS_SITE;
@@ -48,6 +49,7 @@ import static org.apache.amoro.properties.CatalogMetaProperties.STORAGE_CONFIGS_
 import static org.apache.amoro.properties.CatalogMetaProperties.STORAGE_CONFIGS_KEY_S3_ENDPOINT;
 import static org.apache.amoro.properties.CatalogMetaProperties.STORAGE_CONFIGS_KEY_TYPE;
 import static org.apache.amoro.properties.CatalogMetaProperties.STORAGE_CONFIGS_VALUE_TYPE_HADOOP;
+import static org.apache.amoro.properties.CatalogMetaProperties.STORAGE_CONFIGS_VALUE_TYPE_LOCAL;
 import static org.apache.amoro.properties.CatalogMetaProperties.STORAGE_CONFIGS_VALUE_TYPE_OSS;
 import static org.apache.amoro.properties.CatalogMetaProperties.STORAGE_CONFIGS_VALUE_TYPE_S3;
 import static org.apache.amoro.properties.CatalogMetaProperties.TABLE_FORMATS;
@@ -81,6 +83,7 @@ import org.apache.iceberg.aliyun.AliyunProperties;
 import org.apache.iceberg.aws.AwsClientProperties;
 import org.apache.iceberg.aws.glue.GlueCatalog;
 import org.apache.iceberg.aws.s3.S3FileIOProperties;
+import org.apache.iceberg.rest.RESTCatalog;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -106,9 +109,12 @@ public class CatalogController {
     CATALOG_REQUIRED_PROPERTIES.put(
         CATALOG_TYPE_HADOOP, Lists.newArrayList(CatalogProperties.WAREHOUSE_LOCATION));
     CATALOG_REQUIRED_PROPERTIES.put(
+        CATALOG_TYPE_FILESYSTEM, Lists.newArrayList(CatalogProperties.WAREHOUSE_LOCATION));
+    CATALOG_REQUIRED_PROPERTIES.put(
         CATALOG_TYPE_GLUE, Lists.newArrayList(CatalogProperties.WAREHOUSE_LOCATION));
     CATALOG_REQUIRED_PROPERTIES.put(
         CATALOG_TYPE_CUSTOM, Lists.newArrayList(CatalogProperties.CATALOG_IMPL));
+    CATALOG_REQUIRED_PROPERTIES.put(CATALOG_TYPE_REST, Lists.newArrayList(CatalogProperties.URI));
   }
 
   static {
@@ -145,6 +151,17 @@ public class CatalogController {
     VALIDATE_CATALOGS.add(
         CatalogDescriptor.of(CATALOG_TYPE_HADOOP, STORAGE_CONFIGS_VALUE_TYPE_S3, PAIMON));
     VALIDATE_CATALOGS.add(
+        CatalogDescriptor.of(
+            CATALOG_TYPE_FILESYSTEM, STORAGE_CONFIGS_VALUE_TYPE_HADOOP, MIXED_ICEBERG));
+    VALIDATE_CATALOGS.add(
+        CatalogDescriptor.of(CATALOG_TYPE_FILESYSTEM, STORAGE_CONFIGS_VALUE_TYPE_HADOOP, ICEBERG));
+    VALIDATE_CATALOGS.add(
+        CatalogDescriptor.of(CATALOG_TYPE_FILESYSTEM, STORAGE_CONFIGS_VALUE_TYPE_LOCAL, ICEBERG));
+    VALIDATE_CATALOGS.add(
+        CatalogDescriptor.of(CATALOG_TYPE_FILESYSTEM, STORAGE_CONFIGS_VALUE_TYPE_HADOOP, PAIMON));
+    VALIDATE_CATALOGS.add(
+        CatalogDescriptor.of(CATALOG_TYPE_FILESYSTEM, STORAGE_CONFIGS_VALUE_TYPE_S3, PAIMON));
+    VALIDATE_CATALOGS.add(
         CatalogDescriptor.of(CATALOG_TYPE_GLUE, STORAGE_CONFIGS_VALUE_TYPE_S3, ICEBERG));
     VALIDATE_CATALOGS.add(
         CatalogDescriptor.of(CATALOG_TYPE_GLUE, STORAGE_CONFIGS_VALUE_TYPE_S3, MIXED_ICEBERG));
@@ -155,6 +172,8 @@ public class CatalogController {
     VALIDATE_CATALOGS.add(
         CatalogDescriptor.of(CATALOG_TYPE_HADOOP, STORAGE_CONFIGS_VALUE_TYPE_OSS, PAIMON));
     VALIDATE_CATALOGS.add(
+        CatalogDescriptor.of(CATALOG_TYPE_FILESYSTEM, STORAGE_CONFIGS_VALUE_TYPE_OSS, PAIMON));
+    VALIDATE_CATALOGS.add(
         CatalogDescriptor.of(CATALOG_TYPE_GLUE, STORAGE_CONFIGS_VALUE_TYPE_OSS, ICEBERG));
     VALIDATE_CATALOGS.add(
         CatalogDescriptor.of(CATALOG_TYPE_GLUE, STORAGE_CONFIGS_VALUE_TYPE_OSS, MIXED_ICEBERG));
@@ -163,6 +182,19 @@ public class CatalogController {
     VALIDATE_CATALOGS.add(
         CatalogDescriptor.of(
             CATALOG_TYPE_CUSTOM, STORAGE_CONFIGS_VALUE_TYPE_HADOOP, MIXED_ICEBERG));
+
+    VALIDATE_CATALOGS.add(
+        CatalogDescriptor.of(CATALOG_TYPE_REST, STORAGE_CONFIGS_VALUE_TYPE_S3, ICEBERG));
+    VALIDATE_CATALOGS.add(
+        CatalogDescriptor.of(CATALOG_TYPE_REST, STORAGE_CONFIGS_VALUE_TYPE_S3, MIXED_ICEBERG));
+    VALIDATE_CATALOGS.add(
+        CatalogDescriptor.of(CATALOG_TYPE_REST, STORAGE_CONFIGS_VALUE_TYPE_HADOOP, ICEBERG));
+    VALIDATE_CATALOGS.add(
+        CatalogDescriptor.of(CATALOG_TYPE_REST, STORAGE_CONFIGS_VALUE_TYPE_HADOOP, MIXED_ICEBERG));
+    VALIDATE_CATALOGS.add(
+        CatalogDescriptor.of(CATALOG_TYPE_REST, STORAGE_CONFIGS_VALUE_TYPE_OSS, ICEBERG));
+    VALIDATE_CATALOGS.add(
+        CatalogDescriptor.of(CATALOG_TYPE_REST, STORAGE_CONFIGS_VALUE_TYPE_OSS, MIXED_ICEBERG));
   }
 
   private final PlatformFileManager platformFileInfoService;
@@ -191,6 +223,9 @@ public class CatalogController {
   private static Set<String> getHiddenCatalogProperties(
       String type, Map<String, ?> authConfig, Map<String, ?> storageConfig) {
     Set<String> hiddenProperties = Sets.newHashSet(TABLE_FORMATS);
+    if (!CATALOG_TYPE_CUSTOM.equals(type)) {
+      hiddenProperties.add(CatalogProperties.CATALOG_IMPL);
+    }
     if (AUTH_CONFIGS_VALUE_TYPE_AK_SK.equalsIgnoreCase(
         String.valueOf(authConfig.get(AUTH_CONFIGS_KEY_TYPE)))) {
       hiddenProperties.add(S3FileIOProperties.ACCESS_KEY_ID);
@@ -214,10 +249,11 @@ public class CatalogController {
     List<ImmutableMap<String, String>> catalogTypes = new ArrayList<>();
     String valueKey = "value";
     String displayKey = "display";
-    catalogTypes.add(ImmutableMap.of(valueKey, CATALOG_TYPE_AMS, displayKey, "Amoro Metastore"));
-    catalogTypes.add(ImmutableMap.of(valueKey, CATALOG_TYPE_HIVE, displayKey, "Hive Metastore"));
-    catalogTypes.add(ImmutableMap.of(valueKey, CATALOG_TYPE_HADOOP, displayKey, "Filesystem"));
+    catalogTypes.add(ImmutableMap.of(valueKey, CATALOG_TYPE_AMS, displayKey, "Internal"));
+    catalogTypes.add(ImmutableMap.of(valueKey, CATALOG_TYPE_HIVE, displayKey, "Hive"));
+    catalogTypes.add(ImmutableMap.of(valueKey, CATALOG_TYPE_FILESYSTEM, displayKey, "FileSystem"));
     catalogTypes.add(ImmutableMap.of(valueKey, CATALOG_TYPE_GLUE, displayKey, "Glue"));
+    catalogTypes.add(ImmutableMap.of(valueKey, CATALOG_TYPE_REST, displayKey, "REST"));
     catalogTypes.add(ImmutableMap.of(valueKey, CATALOG_TYPE_CUSTOM, displayKey, "Custom"));
     ctx.json(OkResponse.of(catalogTypes));
   }
@@ -245,12 +281,22 @@ public class CatalogController {
             serverAuthConfig.get(AUTH_CONFIGS_KEY_HADOOP_USERNAME));
         break;
       case AUTH_CONFIGS_VALUE_TYPE_KERBEROS:
-        String krbB64 = getFileContent(serverAuthConfig, AUTH_CONFIGS_KEY_KRB5, oldAuthConfig);
-        metaAuthConfig.put(AUTH_CONFIGS_KEY_KRB5, krbB64);
+        String keytabFileId = serverAuthConfig.get(AUTH_CONFIGS_KEY_KEYTAB);
+        if (!StringUtils.isEmpty(keytabFileId)) {
+          String keytabB64 =
+              platformFileInfoService.getFileContentB64ById(Integer.valueOf(keytabFileId));
+          metaAuthConfig.put(AUTH_CONFIGS_KEY_KEYTAB, keytabB64);
+        } else {
+          metaAuthConfig.put(AUTH_CONFIGS_KEY_KEYTAB, oldAuthConfig.get(AUTH_CONFIGS_KEY_KEYTAB));
+        }
 
-        String keytabB64 = getFileContent(serverAuthConfig, AUTH_CONFIGS_KEY_KEYTAB, oldAuthConfig);
-        metaAuthConfig.put(AUTH_CONFIGS_KEY_KEYTAB, keytabB64);
-
+        String krbFileId = serverAuthConfig.get(AUTH_CONFIGS_KEY_KRB5);
+        if (!StringUtils.isEmpty(krbFileId)) {
+          String krbB64 = platformFileInfoService.getFileContentB64ById(Integer.valueOf(krbFileId));
+          metaAuthConfig.put(AUTH_CONFIGS_KEY_KRB5, krbB64);
+        } else {
+          metaAuthConfig.put(AUTH_CONFIGS_KEY_KRB5, oldAuthConfig.get(AUTH_CONFIGS_KEY_KRB5));
+        }
         metaAuthConfig.put(
             AUTH_CONFIGS_KEY_PRINCIPAL, serverAuthConfig.get(AUTH_CONFIGS_KEY_PRINCIPAL));
         break;
@@ -339,7 +385,7 @@ public class CatalogController {
   }
 
   private Map<String, Object> extractStorageConfigsFromCatalogMeta(
-      String catalogName, CatalogMeta catalogMeta, String storageType) {
+      String catalogName, CatalogMeta catalogMeta, String storageType, List<String> tableFormats) {
     Map<String, Object> storageConfig = new HashMap<>();
     storageConfig.put(STORAGE_CONFIGS_KEY_TYPE, storageType);
     if (STORAGE_CONFIGS_VALUE_TYPE_HADOOP.equals(storageType)) {
@@ -381,16 +427,20 @@ public class CatalogController {
           S3FileIOProperties.ENDPOINT,
           STORAGE_CONFIGS_KEY_S3_ENDPOINT);
     } else if (STORAGE_CONFIGS_VALUE_TYPE_OSS.equals(storageType)) {
-      CatalogUtil.copyProperty(
-          catalogMeta.getStorageConfigs(),
-          catalogMeta.getCatalogProperties(),
-          AliyunProperties.OSS_ENDPOINT,
-          STORAGE_CONFIGS_KEY_OSS_ENDPOINT);
-      CatalogUtil.copyProperty(
-          catalogMeta.getStorageConfigs(),
-          catalogMeta.getCatalogProperties(),
-          "fs.oss.endpoint",
-          STORAGE_CONFIGS_KEY_OSS_ENDPOINT);
+      if (tableFormats.contains(ICEBERG.name()) || tableFormats.contains(MIXED_ICEBERG.name())) {
+        CatalogUtil.copyProperty(
+            catalogMeta.getCatalogProperties(),
+            storageConfig,
+            AliyunProperties.OSS_ENDPOINT,
+            STORAGE_CONFIGS_KEY_OSS_ENDPOINT);
+      }
+      if (tableFormats.contains(PAIMON.name())) {
+        CatalogUtil.copyProperty(
+            catalogMeta.getCatalogProperties(),
+            storageConfig,
+            "fs.oss.endpoint",
+            STORAGE_CONFIGS_KEY_OSS_ENDPOINT);
+      }
     }
     return storageConfig;
   }
@@ -399,14 +449,19 @@ public class CatalogController {
   private CatalogMeta constructCatalogMeta(CatalogRegisterInfo info, CatalogMeta oldCatalogMeta) {
     CatalogMeta catalogMeta = new CatalogMeta();
     catalogMeta.setCatalogName(info.getName());
-    catalogMeta.setCatalogType(info.getType());
+    String metastoreType = CatalogUtil.normalizeMetastoreType(info.getType());
+    catalogMeta.setCatalogType(metastoreType);
     catalogMeta.setCatalogProperties(
         PropertiesUtil.unionCatalogProperties(info.getTableProperties(), info.getProperties()));
-    // fill catalog impl when catalog type is glue
-    if (CatalogMetaProperties.CATALOG_TYPE_GLUE.equals(info.getType())) {
+    // fill catalog impl when catalog type is glue or rest
+    if (CatalogMetaProperties.CATALOG_TYPE_GLUE.equals(metastoreType)) {
       catalogMeta.putToCatalogProperties(
           CatalogProperties.CATALOG_IMPL, GlueCatalog.class.getName());
+    } else if (CatalogMetaProperties.CATALOG_TYPE_REST.equals(metastoreType)) {
+      catalogMeta.putToCatalogProperties(
+          CatalogProperties.CATALOG_IMPL, RESTCatalog.class.getName());
     }
+
     catalogMeta.putToCatalogProperties(
         CatalogMetaProperties.TABLE_PROPERTIES_PREFIX + TableProperties.SELF_OPTIMIZING_GROUP,
         info.getOptimizerGroup());
@@ -438,14 +493,22 @@ public class CatalogController {
 
       // when update catalog, fileId won't be post when file doesn't been changed!
       int idx;
+      boolean fillUseOld = oldCatalogMeta != null;
       for (idx = 0; idx < metaKeyList.size(); idx++) {
-        String file =
-            getFileContent(
-                info.getStorageConfig(),
-                metaKeyList.get(idx),
-                oldCatalogMeta == null ? null : oldCatalogMeta.getStorageConfigs());
-        metaStorageConfig.put(
-            metaKeyList.get(idx), StringUtils.isEmpty(file) ? EMPTY_XML_BASE64 : file);
+        String fileId = info.getStorageConfig().get(metaKeyList.get(idx));
+        if (!StringUtils.isEmpty(fileId)) {
+          String fileSite = platformFileInfoService.getFileContentB64ById(Integer.valueOf(fileId));
+          metaStorageConfig.put(
+              metaKeyList.get(idx), StringUtils.isEmpty(fileSite) ? EMPTY_XML_BASE64 : fileSite);
+        } else {
+          if (fillUseOld) {
+            String fileSite = oldCatalogMeta.getStorageConfigs().get(metaKeyList.get(idx));
+            metaStorageConfig.put(
+                metaKeyList.get(idx), StringUtils.isEmpty(fileSite) ? EMPTY_XML_BASE64 : fileSite);
+          } else {
+            metaStorageConfig.put(metaKeyList.get(idx), EMPTY_XML_BASE64);
+          }
+        }
       }
     } else if (storageType.equals(STORAGE_CONFIGS_VALUE_TYPE_S3)) {
       CatalogUtil.copyProperty(
@@ -459,43 +522,29 @@ public class CatalogController {
           STORAGE_CONFIGS_KEY_S3_ENDPOINT,
           S3FileIOProperties.ENDPOINT);
     } else if (storageType.equals(STORAGE_CONFIGS_VALUE_TYPE_OSS)) {
-      if (TableFormat.valueOf(tableFormats) == TableFormat.ICEBERG) {
+      if (info.getTableFormatList().contains(ICEBERG.name())
+          || info.getTableFormatList().contains(MIXED_ICEBERG.name())) {
         CatalogUtil.copyProperty(
             info.getStorageConfig(),
             catalogMeta.getCatalogProperties(),
             STORAGE_CONFIGS_KEY_OSS_ENDPOINT,
             AliyunProperties.OSS_ENDPOINT);
-      } else if (TableFormat.valueOf(tableFormats) == PAIMON) {
+      }
+      if (info.getTableFormatList().contains(PAIMON.name())) {
         CatalogUtil.copyProperty(
             info.getStorageConfig(),
             catalogMeta.getCatalogProperties(),
             STORAGE_CONFIGS_KEY_OSS_ENDPOINT,
             "fs.oss.endpoint");
       }
+    } else if (storageType.equals(STORAGE_CONFIGS_VALUE_TYPE_LOCAL)) {
+      // Local storage type does not require additional storage configs.
     } else {
       throw new RuntimeException("Invalid storage type " + storageType);
     }
 
     catalogMeta.setStorageConfigs(metaStorageConfig);
     return catalogMeta;
-  }
-
-  private String getFileContent(
-      Map<String, String> config, String fileKey, Map<String, String> oldConfig) {
-    String contentBase64Key = fileKey + FILE_CONTENT_BASE64_SUFFIX;
-    String contentBase64 = config.get(contentBase64Key);
-    if (!StringUtils.isEmpty(contentBase64)) {
-      return contentBase64;
-    }
-    String fileId = config.get(fileKey);
-    if (!StringUtils.isEmpty(fileId)) {
-      return platformFileInfoService.getFileContentB64ById(Integer.valueOf(fileId));
-    }
-    if (oldConfig != null) {
-      return oldConfig.get(fileKey);
-    }
-
-    return null;
   }
 
   private void checkHiddenProperties(CatalogRegisterInfo info) {
@@ -593,17 +642,13 @@ public class CatalogController {
 
     if (catalogService.catalogExist(catalogName)) {
       info.setName(catalogMeta.getCatalogName());
-      // We create ams catalog with type hadoop in v0.3, we should be compatible with it.
       if (CATALOG_TYPE_HADOOP.equals(catalogMeta.getCatalogType())
           && !catalogMeta.getCatalogProperties().containsKey(TABLE_FORMATS)) {
         info.setType(CATALOG_TYPE_AMS);
       } else {
-        info.setType(catalogMeta.getCatalogType());
+        info.setType(CatalogUtil.normalizeMetastoreType(catalogMeta.getCatalogType()));
       }
-      String storageType = CatalogUtil.getCompatibleStorageType(catalogMeta.getStorageConfigs());
-      info.setAuthConfig(extractAuthConfigsFromCatalogMeta(catalogName, catalogMeta, storageType));
-      info.setStorageConfig(
-          extractStorageConfigsFromCatalogMeta(catalogName, catalogMeta, storageType));
+
       // we put the table format single
       String tableFormat =
           catalogMeta.getCatalogProperties().get(CatalogMetaProperties.TABLE_FORMATS);
@@ -615,6 +660,13 @@ public class CatalogController {
         }
       }
       info.setTableFormatList(Arrays.asList(tableFormat.split(",")));
+
+      String storageType = CatalogUtil.getCompatibleStorageType(catalogMeta.getStorageConfigs());
+      info.setAuthConfig(extractAuthConfigsFromCatalogMeta(catalogName, catalogMeta, storageType));
+      info.setStorageConfig(
+          extractStorageConfigsFromCatalogMeta(
+              catalogName, catalogMeta, storageType, info.getTableFormatList()));
+
       info.setProperties(
           PropertiesUtil.extractCatalogMetaProperties(catalogMeta.getCatalogProperties()));
       info.setTableProperties(
@@ -697,6 +749,30 @@ public class CatalogController {
     } else {
       throw new RuntimeException("Invalid request for " + confType);
     }
+  }
+
+  public void getMetastoreTableFormats(Context ctx) {
+    String metastoreType = ctx.pathParam("type");
+    String normalizedType = CatalogUtil.normalizeMetastoreType(metastoreType);
+    List<String> tableFormats =
+        VALIDATE_CATALOGS.stream()
+            .filter(d -> d.catalogType.equalsIgnoreCase(normalizedType))
+            .map(d -> d.tableFormat.name())
+            .distinct()
+            .collect(Collectors.toList());
+    ctx.json(OkResponse.of(tableFormats));
+  }
+
+  public void getMetastoreStorageTypes(Context ctx) {
+    String metastoreType = ctx.pathParam("type");
+    String normalizedType = CatalogUtil.normalizeMetastoreType(metastoreType);
+    List<String> storageTypes =
+        VALIDATE_CATALOGS.stream()
+            .filter(d -> d.catalogType.equalsIgnoreCase(normalizedType))
+            .map(d -> d.storageType)
+            .distinct()
+            .collect(Collectors.toList());
+    ctx.json(OkResponse.of(storageTypes));
   }
 
   private static class CatalogDescriptor {

@@ -27,10 +27,8 @@ import java.util.Map;
  * submitted by user or system and handled by Amoro. AmoroProcess should be related to one single
  * {@link Action}, which could be minor optimizing, major optimizing, external optimizing, metadata
  * refreshing, snapshots expiring, orphaned files cleaning or hive commit sync.
- *
- * @param <T> the state type of the process
  */
-public interface AmoroProcess<T extends ProcessState> {
+public interface AmoroProcess {
 
   /**
    * return submit future of the process. This method always returns the same future object even if
@@ -49,46 +47,27 @@ public interface AmoroProcess<T extends ProcessState> {
   SimpleFuture getCompleteFuture();
 
   /**
-   * Get {@link ProcessState} of the process
-   *
-   * @return the state of the process
-   */
-  T getState();
-
-  /**
-   * Get the string encoded summary of the process, this could be a simple description or a POJO
-   * encoded by JSON
-   *
-   * @return the summary of the process
-   */
-  default Map<String, String> getSummary() {
-    return getState().getSummary();
-  }
-
-  /**
-   * Get {@link ProcessStatus} of the process
-   *
-   * @return the status of the process
-   */
-  default ProcessStatus getStatus() {
-    return getState().getStatus();
-  }
-
-  /**
-   * Get the id of the process
-   *
-   * @return the id of the process
-   */
-  default long getId() {
-    return getState().getId();
-  }
-
-  /**
    * Get the {@link Action} of the process
    *
    * @return the action of the process
    */
-  default Action getAction() {
-    return getState().getAction();
-  }
+  Action getAction();
+
+  /** Get execution engine name. */
+  String getExecutionEngine();
+
+  /**
+   * Get the string encoded process params of the process, this could be a simple description or a
+   * POJO encoded by JSON
+   *
+   * @return the params of the process
+   */
+  Map<String, String> getProcessParameters();
+
+  /**
+   * Get the string encoded summary of the process, called when process is successed.
+   *
+   * @return the summary of the process
+   */
+  Map<String, String> getSummary();
 }
