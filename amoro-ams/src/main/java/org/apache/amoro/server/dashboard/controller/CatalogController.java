@@ -41,6 +41,7 @@ import static org.apache.amoro.properties.CatalogMetaProperties.CATALOG_TYPE_GLU
 import static org.apache.amoro.properties.CatalogMetaProperties.CATALOG_TYPE_HADOOP;
 import static org.apache.amoro.properties.CatalogMetaProperties.CATALOG_TYPE_HIVE;
 import static org.apache.amoro.properties.CatalogMetaProperties.CATALOG_TYPE_REST;
+import static org.apache.amoro.properties.CatalogMetaProperties.FILE_CONTENT_BASE64_SUFFIX;
 import static org.apache.amoro.properties.CatalogMetaProperties.KEY_WAREHOUSE;
 import static org.apache.amoro.properties.CatalogMetaProperties.STORAGE_CONFIGS_KEY_CORE_SITE;
 import static org.apache.amoro.properties.CatalogMetaProperties.STORAGE_CONFIGS_KEY_HDFS_SITE;
@@ -507,23 +508,13 @@ public class CatalogController {
               STORAGE_CONFIGS_KEY_HIVE_SITE);
 
       // when update catalog, fileId won't be post when file doesn't been changed!
-      int idx;
-      boolean fillUseOld = oldCatalogMeta != null;
-      for (idx = 0; idx < metaKeyList.size(); idx++) {
-        String fileId = info.getStorageConfig().get(metaKeyList.get(idx));
-        if (!StringUtils.isEmpty(fileId)) {
-          String fileSite = platformFileInfoService.getFileContentB64ById(Integer.valueOf(fileId));
-          metaStorageConfig.put(
-              metaKeyList.get(idx), StringUtils.isEmpty(fileSite) ? EMPTY_XML_BASE64 : fileSite);
-        } else {
-          if (fillUseOld) {
-            String fileSite = oldCatalogMeta.getStorageConfigs().get(metaKeyList.get(idx));
-            metaStorageConfig.put(
-                metaKeyList.get(idx), StringUtils.isEmpty(fileSite) ? EMPTY_XML_BASE64 : fileSite);
-          } else {
-            metaStorageConfig.put(metaKeyList.get(idx), EMPTY_XML_BASE64);
-          }
-        }
+      Map<String, String> oldStorageConfigs =
+          oldCatalogMeta != null ? oldCatalogMeta.getStorageConfigs() : null;
+      for (String metaKey : metaKeyList) {
+        String fileContent =
+            getFileContent(info.getStorageConfig(), metaKey, oldStorageConfigs);
+        metaStorageConfig.put(
+            metaKey, StringUtils.isEmpty(fileContent) ? EMPTY_XML_BASE64 : fileContent);
       }
     } else if (storageType.equals(STORAGE_CONFIGS_VALUE_TYPE_S3)) {
       CatalogUtil.copyProperty(
@@ -561,6 +552,26 @@ public class CatalogController {
 
     catalogMeta.setStorageConfigs(metaStorageConfig);
     return catalogMeta;
+  }
+
+  private String getFileContent(
+      Map<String, String> config, String fileKey, Map<String, String> oldConfig) {
+    // Support direct base64 content via key like "hadoop.core.site.content.base64"
+    String contentBase64Key = fileKey + FILE_CONTENT_BASE64_SUFFIX;
+    String contentBase64 = config.get(contentBase64Key);
+    if (!StringUtils.isEmpty(contentBase64)) {
+      return contentBase64;
+    }
+    // Support fileId from frontend upload
+    String fileId = config.get(fileKey);
+    if (!StringUtils.isEmpty(fileId)) {
+      return platformFileInfoService.getFileContentB64ById(Integer.valueOf(fileId));
+    }
+    // Fallback to old config when updating
+    if (oldConfig != null) {
+      return oldConfig.get(fileKey);
+    }
+    return null;
   }
 
   private void checkHiddenProperties(CatalogRegisterInfo info) {
