@@ -135,7 +135,8 @@ class SparkInternalRowCastWrapper(
 
   override def hashCode: Int = super.hashCode
 
-  def setFileOffset(fileOffset: Long): InternalRow = {
-    new GenericInternalRow((row.toSeq(schema) ++ Seq(fileOffset)).toArray)
+  def addMetaColumns(fileOffset: Long): InternalRow = {
+    val values: Array[Any] = row.toSeq(schema).toArray ++ Array[Any](fileOffset, changeAction.toByteValue.toInt)
+    new GenericInternalRow(values)
   }
 }
