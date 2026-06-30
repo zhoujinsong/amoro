@@ -511,8 +511,7 @@ public class CatalogController {
       Map<String, String> oldStorageConfigs =
           oldCatalogMeta != null ? oldCatalogMeta.getStorageConfigs() : null;
       for (String metaKey : metaKeyList) {
-        String fileContent =
-            getFileContent(info.getStorageConfig(), metaKey, oldStorageConfigs);
+        String fileContent = getFileContent(info.getStorageConfig(), metaKey, oldStorageConfigs);
         metaStorageConfig.put(
             metaKey, StringUtils.isEmpty(fileContent) ? EMPTY_XML_BASE64 : fileContent);
       }
