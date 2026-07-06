@@ -39,6 +39,7 @@ import org.apache.iceberg.types.TypeUtil;
 import org.apache.iceberg.types.Types;
 import org.apache.iceberg.util.StructProjection;
 
+import java.nio.ByteBuffer;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -221,24 +222,41 @@ public abstract class AbstractMergeDataReader<T> extends AbstractKeyedDataReader
           PrimaryKeyedFile file1 = task1.file();
           PrimaryKeyedFile file2 = task2.file();
           if (file1.transactionId().equals(file2.transactionId())) {
-            Long offset1 =
-                Conversions.fromByteBuffer(
-                    Types.LongType.get(),
-                    file1.lowerBounds().get(MetadataColumns.FILE_OFFSET_FILED_ID));
-            Long offset2 =
-                Conversions.fromByteBuffer(
-                    Types.LongType.get(),
-                    file2.lowerBounds().get(MetadataColumns.FILE_OFFSET_FILED_ID));
+            Long offset1 = getFileOffset(file1);
+            Long offset2 = getFileOffset(file2);
             if (offset1 != null && offset2 != null) {
               return offset1.compareTo(offset2);
-            } else {
-              return 0;
             }
+            // Ensure comparator transitivity when bounds are missing:
+            // files with offset come before files without offset
+            if (offset1 != null) {
+              return -1;
+            }
+            if (offset2 != null) {
+              return 1;
+            }
+            return 0;
           } else {
             return file1.transactionId().compareTo(file2.transactionId());
           }
         });
     return changeTasks;
+  }
+
+  /**
+   * Extract the file offset from a file's lower bounds. Returns null if bounds are missing or the
+   * offset column is not present.
+   */
+  private Long getFileOffset(PrimaryKeyedFile file) {
+    Map<Integer, ByteBuffer> lowerBounds = file.lowerBounds();
+    if (lowerBounds == null) {
+      return null;
+    }
+    ByteBuffer buffer = lowerBounds.get(MetadataColumns.FILE_OFFSET_FILED_ID);
+    if (buffer == null) {
+      return null;
+    }
+    return Conversions.fromByteBuffer(Types.LongType.get(), buffer);
   }
 
   private Schema changeRequiredSchema() {

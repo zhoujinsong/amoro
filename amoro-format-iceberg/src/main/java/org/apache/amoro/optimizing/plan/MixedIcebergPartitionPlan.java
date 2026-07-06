@@ -420,12 +420,18 @@ public class MixedIcebergPartitionPlan extends AbstractPartitionPlan {
     public void splitFileTree(List<FileTree> collector, Predicate<FileTree> canSplit) {
       if (canSplit.test(this)) {
         if (left == null) {
-          left = new FileTree(node.left(), rewriteDataFiles, rewritePosDataFiles);
+          left = new FileTree(node.left());
         }
+        // Always propagate current node's files to children, so that files
+        // covering a wider key range are not lost when splitting.
+        left.rewriteDataFiles.putAll(rewriteDataFiles);
+        left.rewritePosDataFiles.putAll(rewritePosDataFiles);
         left.splitFileTree(collector, canSplit);
         if (right == null) {
-          right = new FileTree(node.right(), rewriteDataFiles, rewritePosDataFiles);
+          right = new FileTree(node.right());
         }
+        right.rewriteDataFiles.putAll(rewriteDataFiles);
+        right.rewritePosDataFiles.putAll(rewritePosDataFiles);
         right.splitFileTree(collector, canSplit);
       } else {
         collector.add(this);
@@ -542,23 +548,41 @@ public class MixedIcebergPartitionPlan extends AbstractPartitionPlan {
     @Override
     public boolean test(FileTree fileTree) {
       if (!super.test(fileTree)) {
-        long changeRecords =
-            fileTree.rewriteDataFiles.keySet().stream()
-                .filter(file -> ((PrimaryKeyedFile) file).type() == DataFileType.CHANGE_FILE)
-                .mapToLong(
-                    file -> {
-                      DataTreeNode fileNode = ((PrimaryKeyedFile) file).node();
-                      if (fileTree.node.isSonOf(fileNode)) {
-                        return file.recordCount()
-                            / ((fileTree.node.getMask() + 1) / (fileNode.getMask() + 1));
-                      }
-                      return file.recordCount();
-                    })
-                .sum();
+        long changeRecords = countChangeRecords(fileTree);
         return changeRecords > splitChangeRecords;
       } else {
         return true;
       }
+    }
+
+    /**
+     * Recursively count change records in the entire subtree, including files directly on this node
+     * and all descendant nodes.
+     *
+     * <p>For files whose node is an ancestor of the current tree node (covering a wider key range),
+     * the record count is proportionally estimated based on the mask difference.
+     */
+    private long countChangeRecords(FileTree fileTree) {
+      long count =
+          fileTree.rewriteDataFiles.keySet().stream()
+              .filter(file -> ((PrimaryKeyedFile) file).type() == DataFileType.CHANGE_FILE)
+              .mapToLong(
+                  file -> {
+                    DataTreeNode fileNode = ((PrimaryKeyedFile) file).node();
+                    if (fileTree.node.isSonOf(fileNode)) {
+                      return file.recordCount()
+                          / ((fileTree.node.getMask() + 1) / (fileNode.getMask() + 1));
+                    }
+                    return file.recordCount();
+                  })
+              .sum();
+      if (fileTree.left != null) {
+        count += countChangeRecords(fileTree.left);
+      }
+      if (fileTree.right != null) {
+        count += countChangeRecords(fileTree.right);
+      }
+      return count;
     }
   }
 }

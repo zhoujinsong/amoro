@@ -27,6 +27,8 @@ import org.apache.iceberg.expressions.Expression;
 import org.apache.iceberg.io.CloseableIterable;
 import org.apache.iceberg.util.StructLikeMap;
 
+import java.util.Collection;
+
 /**
  * Table scan for {@link ChangeTable}, support filter files with data sequence number and return
  * {@link BasicMixedFileScanTask}.
@@ -89,6 +91,16 @@ public class MixedChangeTableScan extends DataTableScan implements ChangeTableIn
   @Override
   public ChangeTableIncrementalScan useRef(String ref) {
     return (ChangeTableIncrementalScan) super.useRef(ref);
+  }
+
+  @Override
+  public ChangeTableIncrementalScan includeColumnStats() {
+    return (ChangeTableIncrementalScan) super.includeColumnStats();
+  }
+
+  @Override
+  public ChangeTableIncrementalScan includeColumnStats(Collection<String> columns) {
+    return (ChangeTableIncrementalScan) super.includeColumnStats(columns);
   }
 
   @Override
