@@ -31,7 +31,6 @@ import org.apache.amoro.shade.guava32.com.google.common.collect.Sets;
 import org.apache.amoro.table.ChangeTable;
 import org.apache.amoro.table.KeyedTable;
 import org.apache.amoro.table.KeyedTableSnapshot;
-import org.apache.amoro.table.MetadataColumns;
 import org.apache.amoro.table.TableProperties;
 import org.apache.amoro.table.UnkeyedTable;
 import org.apache.amoro.utils.CompatiblePropertyUtil;
@@ -181,7 +180,7 @@ public class KeyedTableFileScanHelper implements TableFileScanHelper {
                 .fromSequence(optimizedSequence)
                 .toSequence(maxSequence)
                 .useSnapshot(changeSnapshotId)
-                .includeColumnStats(Lists.newArrayList(MetadataColumns.FILE_OFFSET_FILED_NAME));
+                .includeColumnStats();
         try (CloseableIterable<FileScanTask> fileScanTasks =
             changeTableIncrementalScan.planFiles()) {
           for (FileScanTask fileScanTask : fileScanTasks) {
@@ -260,8 +259,7 @@ public class KeyedTableFileScanHelper implements TableFileScanHelper {
             .newScan()
             .filter(partitionFilter)
             .fromSequence(partitionOptimizedSequence)
-            .useSnapshot(changeSnapshot.snapshotId())
-            .includeColumnStats(Lists.newArrayList(MetadataColumns.FILE_OFFSET_FILED_NAME));
+            .useSnapshot(changeSnapshot.snapshotId());
     Map<Long, SnapshotFileGroup> changeFilesGroupBySequence = new HashMap<>();
     try (CloseableIterable<FileScanTask> tasks = changeTableIncrementalScan.planFiles()) {
       for (FileScanTask task : tasks) {
