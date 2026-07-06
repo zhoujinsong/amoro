@@ -73,7 +73,7 @@ public class MixedChangeTableScan extends DataTableScan implements ChangeTableIn
     }
     statsColumns.add(org.apache.amoro.table.MetadataColumns.FILE_OFFSET_FILED_ID);
     TableScanContext newContext =
-        context.columnsToKeepStats(statsColumns).shouldReturnColumnStats(true);
+        context.shouldReturnColumnStats(true).columnsToKeepStats(statsColumns);
 
     MixedChangeTableScan scan = new MixedChangeTableScan(table, schema, newContext);
     scan.fromPartitionSequence = this.fromPartitionSequence;
