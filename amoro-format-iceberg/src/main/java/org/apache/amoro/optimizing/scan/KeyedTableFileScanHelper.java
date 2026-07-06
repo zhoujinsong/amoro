@@ -179,8 +179,7 @@ public class KeyedTableFileScanHelper implements TableFileScanHelper {
                 .filter(partitionFilter)
                 .fromSequence(optimizedSequence)
                 .toSequence(maxSequence)
-                .useSnapshot(changeSnapshotId)
-                .includeColumnStats();
+                .useSnapshot(changeSnapshotId);
         try (CloseableIterable<FileScanTask> fileScanTasks =
             changeTableIncrementalScan.planFiles()) {
           for (FileScanTask fileScanTask : fileScanTasks) {
