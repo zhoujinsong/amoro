@@ -58,6 +58,7 @@ public class GenericMergeDataReader extends AbstractMergeDataReader<Record> {
       boolean reuseContainer,
       StructLikeCollections structLikeCollections,
       boolean reuseChangeDataCache,
+      boolean needChangeLogs,
       Map<String, String> properties) {
     super(
         fileIO,
@@ -70,6 +71,7 @@ public class GenericMergeDataReader extends AbstractMergeDataReader<Record> {
         reuseContainer,
         structLikeCollections,
         reuseChangeDataCache,
+        needChangeLogs,
         properties);
   }
 

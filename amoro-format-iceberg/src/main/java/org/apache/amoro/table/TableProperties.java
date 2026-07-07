@@ -375,6 +375,8 @@ public class TableProperties {
   public static final String MERGE_FUNCTION_AGGREGATION = "aggregation";
   public static final String MERGE_FUNCTION_DEFAULT = MERGE_FUNCTION_REPLACE;
 
+  public static final String MIXED_FORMAT_CHANGE_LOG_BRANCH = "mixed-format.change.log-branch";
+
   /** Protected properties which should not be read by user. */
   public static final Set<String> READ_PROTECTED_PROPERTIES = new HashSet<>();
 

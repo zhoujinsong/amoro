@@ -81,6 +81,19 @@
                         <phase>package</phase>
                         <configuration>
                             <filters>
+                                <filter combine.children="append">
+                                    <artifact>org.apache.flink:flink-connector-kafka</artifact>
+                                    <excludes>
+                                        <exclude>META-INF/services/org.apache.flink.table.factories.Factory</exclude>
+                                    </excludes>
+                                </filter>
+                                <filter combine.children="append">
+                                    <artifact>org.apache.iceberg:iceberg-flink-1.18</artifact>
+                                    <excludes>
+                                        <exclude>META-INF/services/org.apache.flink.table.factories.Factory</exclude>
+                                        <exclude>META-INF/services/org.apache.flink.table.factories.TableFactory</exclude>
+                                    </excludes>
+                                </filter>
                                 <filter>
                                     <artifact>com.fasterxml.jackson.core:jackson-core</artifact>
                                     <excludes>

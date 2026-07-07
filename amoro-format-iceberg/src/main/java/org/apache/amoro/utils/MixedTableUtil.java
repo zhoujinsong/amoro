@@ -290,4 +290,19 @@ public class MixedTableUtil {
               });
     }
   }
+
+  public static boolean needChangeLogs(MixedTable mixedTable) {
+    return isMergeDataFunction(mixedTable)
+        && mixedTable.properties().containsKey(TableProperties.MIXED_FORMAT_CHANGE_LOG_BRANCH);
+  }
+
+  public static Snapshot currentChangeLogSnapshot(KeyedTable keyedTable) {
+    if (keyedTable.properties().containsKey(TableProperties.MIXED_FORMAT_CHANGE_LOG_BRANCH)) {
+      String logBranch =
+          keyedTable.properties().get(TableProperties.MIXED_FORMAT_CHANGE_LOG_BRANCH);
+      return keyedTable.changeTable().snapshot(logBranch);
+    } else {
+      return keyedTable.changeTable().currentSnapshot();
+    }
+  }
 }

@@ -287,6 +287,7 @@ public class MixedDataTestHelpers {
               false,
               structLikeCollections,
               false,
+              false,
               keyedTable.properties());
     } else {
       throw new IllegalArgumentException("Unsupported merge function: " + mergeFunction);

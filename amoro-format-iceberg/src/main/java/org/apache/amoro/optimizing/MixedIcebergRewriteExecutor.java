@@ -19,9 +19,12 @@
 package org.apache.amoro.optimizing;
 
 import org.apache.amoro.data.PrimaryKeyedFile;
+import org.apache.amoro.io.reader.AbstractMergeDataReader;
 import org.apache.amoro.io.writer.GenericTaskWriters;
 import org.apache.amoro.io.writer.MixedTreeNodePosDeleteWriter;
+import org.apache.amoro.io.writer.RecordWithAction;
 import org.apache.amoro.table.MixedTable;
+import org.apache.amoro.utils.MixedTableUtil;
 import org.apache.iceberg.data.Record;
 import org.apache.iceberg.deletes.PositionDelete;
 import org.apache.iceberg.io.DeleteWriteResult;
@@ -29,6 +32,8 @@ import org.apache.iceberg.io.FileAppenderFactory;
 import org.apache.iceberg.io.FileWriter;
 import org.apache.iceberg.io.TaskWriter;
 
+import java.io.IOException;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 
@@ -40,8 +45,25 @@ public class MixedIcebergRewriteExecutor extends AbstractRewriteFilesExecutor {
   }
 
   @Override
+  protected void doExecute() {
+    super.doExecute();
+    if (needChangeLogs()) {
+      try (TaskWriter<Record> writer = changeWriter()) {
+        for (AbstractMergeDataReader.ChangeLog<Record> changeLog :
+            ((MixedIcebergOptimizingDataReader) dataReader).readChangeLogs()) {
+          writer.write(RecordWithAction.of(changeLog.getChangeData(), changeLog.getChangeAction()));
+        }
+        outputDataFiles.addAll(Arrays.asList(writer.dataFiles()));
+      } catch (IOException e) {
+        throw new RuntimeException(e);
+      }
+    }
+  }
+
+  @Override
   protected OptimizingDataReader dataReader() {
-    return new MixedIcebergOptimizingDataReader(table, structLikeCollections, input);
+    return new MixedIcebergOptimizingDataReader(
+        table, structLikeCollections, input, needChangeLogs());
   }
 
   @Override
@@ -68,6 +90,15 @@ public class MixedIcebergRewriteExecutor extends AbstractRewriteFilesExecutor {
         .buildBaseWriter();
   }
 
+  private TaskWriter<Record> changeWriter() {
+    return GenericTaskWriters.builderFor(table)
+        .withTransactionId(
+            table.isKeyedTable() ? getTransactionId(input.rewrittenDataFilesForMixed()) : null)
+        .withTaskId(0)
+        .withTargetFileSize(targetSize())
+        .buildChangeWriter();
+  }
+
   private long getTransactionId(List<PrimaryKeyedFile> dataFiles) {
     return dataFiles.stream().mapToLong(PrimaryKeyedFile::transactionId).max().orElse(0L);
   }
@@ -78,5 +109,9 @@ public class MixedIcebergRewriteExecutor extends AbstractRewriteFilesExecutor {
     } else {
       return table.asUnkeyedTable().location();
     }
+  }
+
+  protected boolean needChangeLogs() {
+    return MixedTableUtil.needChangeLogs(table);
   }
 }

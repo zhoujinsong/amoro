@@ -60,6 +60,7 @@ public class SparkMergeDataReader extends AbstractMixedHiveMergeDataReader<Inter
         true,
         null,
         false,
+        false,
         properties);
   }
 

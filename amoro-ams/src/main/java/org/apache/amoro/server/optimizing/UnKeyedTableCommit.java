@@ -22,6 +22,7 @@ import static org.apache.amoro.hive.op.UpdateHiveFiles.DELETE_UNTRACKED_HIVE_FIL
 import static org.apache.amoro.hive.op.UpdateHiveFiles.SYNC_DATA_TO_HIVE;
 
 import org.apache.amoro.api.CommitMetaProducer;
+import org.apache.amoro.data.DataFileType;
 import org.apache.amoro.data.FileNameRules;
 import org.apache.amoro.exception.OptimizingCommitException;
 import org.apache.amoro.hive.HMSClientPool;
@@ -128,7 +129,14 @@ public class UnKeyedTableCommit {
       }
 
       List<DataFile> targetFiles =
-          Arrays.stream(output.getDataFiles()).collect(Collectors.toList());
+          Arrays.stream(output.getDataFiles())
+              .filter(
+                  file -> {
+                    DataFileType fileType =
+                        FileNameRules.parseFileTypeInPath(file.path().toString());
+                    return fileType == null || !fileType.equals(DataFileType.CHANGE_FILE);
+                  })
+              .collect(Collectors.toList());
 
       long maxTransactionId =
           targetFiles.stream()
