@@ -94,7 +94,7 @@
                                     </excludes>
                                 </filter>
                                 <filter combine.children="append">
-                                    <artifact>org.apache.iceberg:iceberg-flink-1.17</artifact>
+                                    <artifact>org.apache.iceberg:iceberg-flink-1.20</artifact>
                                     <excludes>
                                         <exclude>META-INF/services/org.apache.flink.table.factories.Factory</exclude>
                                         <exclude>META-INF/services/org.apache.flink.table.factories.TableFactory</exclude>
