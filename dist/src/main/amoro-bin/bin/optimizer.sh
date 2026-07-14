@@ -55,7 +55,7 @@ JAVA_VERSION=$(java -version 2>&1 | head -1 | cut -d'"' -f2 | cut -d'.' -f1)
 BASE_JVM_OPTS="-server -XX:+UseG1GC -Xmx$2m \
 -Dlog4j.configurationFile=${OPTIMIZER_LOG_CONF_FILE} -Dlog.home=${OPTIMIZER_LOG_DIR} \
 -XX:+ExitOnOutOfMemoryError -XX:MaxGCPauseMillis=200 \
--XX:G1HeapRegionSize=32m -XX:G1NewSizePercent=30 -XX:G1MaxNewSizePercent=50 \
+-XX:G1HeapRegionSize=32m -XX:+UnlockExperimentalVMOptions -XX:G1NewSizePercent=30 -XX:G1MaxNewSizePercent=50 \
 -XX:ParallelGCThreads=4 -XX:ConcGCThreads=2 -XX:InitiatingHeapOccupancyPercent=50"
 
 # allow overriding via OPTIMIZER_EXTRA_JVM_OPTS env variable
