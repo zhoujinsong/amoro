@@ -19,7 +19,6 @@
 package org.apache.amoro.optimizing;
 
 import org.apache.amoro.data.PrimaryKeyedFile;
-import org.apache.amoro.io.reader.AbstractMergeDataReader;
 import org.apache.amoro.io.writer.GenericTaskWriters;
 import org.apache.amoro.io.writer.MixedTreeNodePosDeleteWriter;
 import org.apache.amoro.io.writer.RecordWithAction;
@@ -46,16 +45,34 @@ public class MixedIcebergRewriteExecutor extends AbstractRewriteFilesExecutor {
 
   @Override
   protected void doExecute() {
-    super.doExecute();
+    TaskWriter<Record> changeLogWriter = null;
     if (needChangeLogs()) {
-      try (TaskWriter<Record> writer = changeWriter()) {
-        for (AbstractMergeDataReader.ChangeLog<Record> changeLog :
-            ((MixedIcebergOptimizingDataReader) dataReader).readChangeLogs()) {
-          writer.write(RecordWithAction.of(changeLog.getChangeData(), changeLog.getChangeAction()));
+      changeLogWriter = changeWriter();
+      // Set up streaming consumer so change logs are written directly to file
+      // instead of being buffered in memory
+      final TaskWriter<Record> writer = changeLogWriter;
+      ((MixedIcebergOptimizingDataReader) dataReader)
+          .setChangeLogConsumer(
+              changeLog -> {
+                try {
+                  writer.write(
+                      RecordWithAction.of(changeLog.getChangeData(), changeLog.getChangeAction()));
+                } catch (IOException e) {
+                  throw new RuntimeException(e);
+                }
+              });
+    }
+
+    try {
+      super.doExecute();
+    } finally {
+      if (changeLogWriter != null) {
+        try {
+          outputDataFiles.addAll(Arrays.asList(changeLogWriter.dataFiles()));
+          changeLogWriter.close();
+        } catch (IOException e) {
+          throw new RuntimeException(e);
         }
-        outputDataFiles.addAll(Arrays.asList(writer.dataFiles()));
-      } catch (IOException e) {
-        throw new RuntimeException(e);
       }
     }
   }

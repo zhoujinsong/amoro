@@ -47,6 +47,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.BiFunction;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
 
@@ -63,6 +64,8 @@ public abstract class AbstractMergeDataReader<T> extends AbstractKeyedDataReader
   private final boolean reuseChangeDataCache;
   private final boolean needChangeLogs;
   private final List<ChangeLog<T>> changeLogs = Lists.newArrayList();
+  // When set, change logs are written via this consumer instead of being cached in memory
+  private Consumer<ChangeLog<T>> changeLogConsumer;
   protected final Types.StructType struct;
   protected final Map<String, String> properties;
 
@@ -95,6 +98,22 @@ public abstract class AbstractMergeDataReader<T> extends AbstractKeyedDataReader
     this.properties = properties;
   }
 
+  /**
+   * Set a consumer to stream change logs as they are generated, instead of buffering them in
+   * memory. When set, {@link #readChangeLogs()} will return an empty list.
+   */
+  public void setChangeLogConsumer(Consumer<ChangeLog<T>> consumer) {
+    this.changeLogConsumer = consumer;
+  }
+
+  private void emitChangeLog(ChangeLog<T> changeLog) {
+    if (changeLogConsumer != null) {
+      changeLogConsumer.accept(changeLog);
+    } else {
+      changeLogs.add(changeLog);
+    }
+  }
+
   @Override
   public CloseableIterator<T> readData(KeyedTableScanTask keyedTableScanTask) {
     Schema changeRequiredSchema = changeRequiredSchema();
@@ -125,8 +144,8 @@ public abstract class AbstractMergeDataReader<T> extends AbstractKeyedDataReader
                 if (changeData != null) {
                   T mergeData = mergeFunction().merge(record, changeData);
                   if (needChangeLogs) {
-                    changeLogs.add(ChangeLog.of(record, ChangeAction.UPDATE_BEFORE));
-                    changeLogs.add(ChangeLog.of(mergeData, ChangeAction.UPDATE_AFTER));
+                    emitChangeLog(ChangeLog.of(record, ChangeAction.UPDATE_BEFORE));
+                    emitChangeLog(ChangeLog.of(mergeData, ChangeAction.UPDATE_AFTER));
                   }
                   return mergeData;
                 } else {
@@ -143,8 +162,7 @@ public abstract class AbstractMergeDataReader<T> extends AbstractKeyedDataReader
                         changeMap
                             .values()
                             .forEach(
-                                record ->
-                                    changeLogs.add(ChangeLog.of(record, ChangeAction.INSERT)));
+                                record -> emitChangeLog(ChangeLog.of(record, ChangeAction.INSERT)));
                       }
                       return CloseableIterator.withClose(changeMap.values().iterator());
                     }
@@ -187,7 +205,7 @@ public abstract class AbstractMergeDataReader<T> extends AbstractKeyedDataReader
                 if (changeData != null) {
                   changeMap.forcePut(key, mergeFunction().merge(record, changeData));
                   if (needChangeLogs) {
-                    changeLogs.add(ChangeLog.of(record, ChangeAction.DELETE));
+                    emitChangeLog(ChangeLog.of(record, ChangeAction.DELETE));
                   }
                   return true;
                 }

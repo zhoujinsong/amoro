@@ -47,6 +47,7 @@ import org.apache.iceberg.types.TypeUtil;
 import java.io.IOException;
 import java.util.List;
 import java.util.Set;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
 public class MixedIcebergOptimizingDataReader implements OptimizingDataReader {
@@ -99,6 +100,18 @@ public class MixedIcebergOptimizingDataReader implements OptimizingDataReader {
         needChangeLogs, "Reader does not have the change log reading feature enabled");
     Preconditions.checkState(reader instanceof AbstractMergeDataReader);
     return ((AbstractMergeDataReader<Record>) reader).readChangeLogs();
+  }
+
+  /**
+   * Set a consumer to stream change logs as they are generated during {@link #readData()}, instead
+   * of buffering them in memory. Must be called before {@link #readData()}.
+   */
+  public void setChangeLogConsumer(Consumer<AbstractMergeDataReader.ChangeLog<Record>> consumer) {
+    // Ensure reader is created first
+    AbstractKeyedDataReader<Record> reader = mixedTableDataReader(table.schema());
+    if (reader instanceof AbstractMergeDataReader) {
+      ((AbstractMergeDataReader<Record>) reader).setChangeLogConsumer(consumer);
+    }
   }
 
   @Override

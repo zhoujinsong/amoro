@@ -54,7 +54,12 @@ JAVA_VERSION=$(java -version 2>&1 | head -1 | cut -d'"' -f2 | cut -d'.' -f1)
 # base jvm parameter
 BASE_JVM_OPTS="-server -XX:+UseG1GC -Xmx$2m \
 -Dlog4j.configurationFile=${OPTIMIZER_LOG_CONF_FILE} -Dlog.home=${OPTIMIZER_LOG_DIR} \
--XX:+ExitOnOutOfMemoryError -XX:MaxGCPauseMillis=200"
+-XX:+ExitOnOutOfMemoryError -XX:MaxGCPauseMillis=200 \
+-XX:G1HeapRegionSize=32m -XX:G1NewSizePercent=30 -XX:G1MaxNewSizePercent=50 \
+-XX:ParallelGCThreads=4 -XX:ConcGCThreads=2 -XX:InitiatingHeapOccupancyPercent=50"
+
+# allow overriding via OPTIMIZER_EXTRA_JVM_OPTS env variable
+BASE_JVM_OPTS="$BASE_JVM_OPTS $OPTIMIZER_EXTRA_JVM_OPTS"
 
 # set jvm gc log parameter according jdk major version
 if [ "$JAVA_VERSION" -eq "8" ]; then
