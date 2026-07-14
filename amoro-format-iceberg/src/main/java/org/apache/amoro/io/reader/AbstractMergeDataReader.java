@@ -220,12 +220,16 @@ public abstract class AbstractMergeDataReader<T> extends AbstractKeyedDataReader
                   if (deletedDataHandler != null) {
                     // Already removed from map, output merged data directly
                     deletedDataHandler.accept(merged);
+                    if (needChangeLogs) {
+                      emitChangeLog(ChangeLog.of(record, ChangeAction.UPDATE_BEFORE));
+                      emitChangeLog(ChangeLog.of(merged, ChangeAction.UPDATE_AFTER));
+                    }
                   } else {
                     // Fallback: forcePut back for readData to consume as INSERT
                     changeMap.forcePut(key, merged);
-                  }
-                  if (needChangeLogs) {
-                    emitChangeLog(ChangeLog.of(record, ChangeAction.DELETE));
+                    if (needChangeLogs) {
+                      emitChangeLog(ChangeLog.of(record, ChangeAction.DELETE));
+                    }
                   }
                   return true;
                 }
