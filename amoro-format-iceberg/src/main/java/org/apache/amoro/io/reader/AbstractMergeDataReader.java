@@ -66,6 +66,9 @@ public abstract class AbstractMergeDataReader<T> extends AbstractKeyedDataReader
   private final List<ChangeLog<T>> changeLogs = Lists.newArrayList();
   // When set, change logs are written via this consumer instead of being cached in memory
   private Consumer<ChangeLog<T>> changeLogConsumer;
+  // When set, merged data from deleted records in readDeletedData is output via this handler
+  // instead of being forcePut back into changeDataMap, reducing memory pressure
+  private Consumer<T> deletedDataHandler;
   protected final Types.StructType struct;
   protected final Map<String, String> properties;
 
@@ -104,6 +107,15 @@ public abstract class AbstractMergeDataReader<T> extends AbstractKeyedDataReader
    */
   public void setChangeLogConsumer(Consumer<ChangeLog<T>> consumer) {
     this.changeLogConsumer = consumer;
+  }
+
+  /**
+   * Set a handler to output merged data from position-deleted records in {@link #readDeletedData},
+   * instead of forcePut back into changeDataMap. When set, changeDataMap entries are removed
+   * immediately during readDeletedData, reducing memory pressure.
+   */
+  public void setDeletedDataHandler(Consumer<T> handler) {
+    this.deletedDataHandler = handler;
   }
 
   private void emitChangeLog(ChangeLog<T> changeLog) {
@@ -201,9 +213,17 @@ public abstract class AbstractMergeDataReader<T> extends AbstractKeyedDataReader
             record -> {
               StructLike key = changeProjectRow.copyFor(asStructLike.apply(record));
               if (!deletedPredicate.test(record)) {
-                T changeData = changeMap.get(key);
+                T changeData =
+                    deletedDataHandler != null ? changeMap.remove(key) : changeMap.get(key);
                 if (changeData != null) {
-                  changeMap.forcePut(key, mergeFunction().merge(record, changeData));
+                  T merged = mergeFunction().merge(record, changeData);
+                  if (deletedDataHandler != null) {
+                    // Already removed from map, output merged data directly
+                    deletedDataHandler.accept(merged);
+                  } else {
+                    // Fallback: forcePut back for readData to consume as INSERT
+                    changeMap.forcePut(key, merged);
+                  }
                   if (needChangeLogs) {
                     emitChangeLog(ChangeLog.of(record, ChangeAction.DELETE));
                   }

@@ -24,8 +24,11 @@ import org.apache.amoro.io.writer.MixedTreeNodePosDeleteWriter;
 import org.apache.amoro.io.writer.RecordWithAction;
 import org.apache.amoro.table.MixedTable;
 import org.apache.amoro.utils.MixedTableUtil;
+import org.apache.commons.lang3.ArrayUtils;
+import org.apache.iceberg.DataFile;
 import org.apache.iceberg.data.Record;
 import org.apache.iceberg.deletes.PositionDelete;
+import org.apache.iceberg.io.CloseableIterator;
 import org.apache.iceberg.io.DeleteWriteResult;
 import org.apache.iceberg.io.FileAppenderFactory;
 import org.apache.iceberg.io.FileWriter;
@@ -33,10 +36,13 @@ import org.apache.iceberg.io.TaskWriter;
 
 import java.io.IOException;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 
 public class MixedIcebergRewriteExecutor extends AbstractRewriteFilesExecutor {
+
+  private TaskWriter<Record> sharedDataWriter;
 
   public MixedIcebergRewriteExecutor(
       RewriteFilesInput input, MixedTable table, Map<String, String> properties) {
@@ -45,17 +51,33 @@ public class MixedIcebergRewriteExecutor extends AbstractRewriteFilesExecutor {
 
   @Override
   protected void doExecute() {
+    // Create shared data writer upfront so that readDeletedData can output merged data directly
+    if (!ArrayUtils.isEmpty(input.rewrittenDataFiles())
+        || !ArrayUtils.isEmpty(input.rePosDeletedDataFiles())) {
+      sharedDataWriter = dataWriter();
+      final TaskWriter<Record> writer = sharedDataWriter;
+      // Set handler: merged data from position-deleted records is written directly to data writer
+      ((MixedIcebergOptimizingDataReader) dataReader)
+          .setDeletedDataHandler(
+              record -> {
+                try {
+                  writer.write(record);
+                } catch (IOException e) {
+                  throw new RuntimeException(e);
+                }
+              });
+    }
+
+    // Set up change log streaming if enabled
     TaskWriter<Record> changeLogWriter = null;
     if (needChangeLogs()) {
       changeLogWriter = changeWriter();
-      // Set up streaming consumer so change logs are written directly to file
-      // instead of being buffered in memory
-      final TaskWriter<Record> writer = changeLogWriter;
+      final TaskWriter<Record> clWriter = changeLogWriter;
       ((MixedIcebergOptimizingDataReader) dataReader)
           .setChangeLogConsumer(
               changeLog -> {
                 try {
-                  writer.write(
+                  clWriter.write(
                       RecordWithAction.of(changeLog.getChangeData(), changeLog.getChangeAction()));
                 } catch (IOException e) {
                   throw new RuntimeException(e);
@@ -66,15 +88,49 @@ public class MixedIcebergRewriteExecutor extends AbstractRewriteFilesExecutor {
     try {
       super.doExecute();
     } finally {
+      // Collect data files from shared writer
+      if (sharedDataWriter != null) {
+        try {
+          outputDataFiles.addAll(Arrays.asList(sharedDataWriter.dataFiles()));
+        } catch (IOException e) {
+          throw new RuntimeException(e);
+        } finally {
+          try {
+            sharedDataWriter.close();
+          } catch (IOException e) {
+            throw new RuntimeException(e);
+          }
+        }
+      }
+      // Collect change log files
       if (changeLogWriter != null) {
         try {
           outputDataFiles.addAll(Arrays.asList(changeLogWriter.dataFiles()));
-          changeLogWriter.close();
         } catch (IOException e) {
           throw new RuntimeException(e);
+        } finally {
+          try {
+            changeLogWriter.close();
+          } catch (IOException e) {
+            throw new RuntimeException(e);
+          }
         }
       }
     }
+  }
+
+  /**
+   * Override to use the shared data writer instead of creating a new one. The data files are
+   * collected in doExecute's finally block.
+   */
+  @Override
+  protected List<DataFile> rewriterDataFiles() throws Exception {
+    try (CloseableIterator<Record> records = dataReader.readData().iterator()) {
+      while (records.hasNext()) {
+        sharedDataWriter.write(records.next());
+      }
+    }
+    return Collections.emptyList();
   }
 
   @Override

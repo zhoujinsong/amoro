@@ -114,6 +114,19 @@ public class MixedIcebergOptimizingDataReader implements OptimizingDataReader {
     }
   }
 
+  /**
+   * Set a handler to output merged data from position-deleted records in readDeletedData. Must be
+   * called before readDeletedData. When set, changeDataMap entries are removed immediately during
+   * readDeletedData instead of being forcePut back, reducing memory pressure.
+   */
+  public void setDeletedDataHandler(Consumer<Record> handler) {
+    // Ensure reader is created first
+    AbstractKeyedDataReader<Record> reader = mixedTableDataReader(table.schema());
+    if (reader instanceof AbstractMergeDataReader) {
+      ((AbstractMergeDataReader<Record>) reader).setDeletedDataHandler(handler);
+    }
+  }
+
   @Override
   public void close() {}
 
