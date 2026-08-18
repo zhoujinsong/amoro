@@ -21,7 +21,6 @@ package org.apache.amoro.formats.lance;
 import org.apache.amoro.AmoroTable;
 import org.apache.amoro.TableFormat;
 import org.apache.amoro.process.ProcessStatus;
-import org.apache.amoro.shade.guava32.com.google.common.collect.Lists;
 import org.apache.amoro.shade.guava32.com.google.common.collect.Maps;
 import org.apache.amoro.table.descriptor.AMSColumnInfo;
 import org.apache.amoro.table.descriptor.AmoroSnapshotsOfTable;
@@ -113,7 +112,7 @@ public class LanceTableDescriptor implements FormatTableDescriptor {
 
   @Override
   public List<TableFormat> supportFormat() {
-    return Lists.newArrayList(TableFormat.LANCE);
+    return Collections.singletonList(TableFormat.LANCE);
   }
 
   @Override
@@ -384,6 +383,7 @@ public class LanceTableDescriptor implements FormatTableDescriptor {
   public Pair<List<OptimizingProcessInfo>, Integer> getOptimizingProcessesInfo(
       AmoroTable<?> amoroTable,
       String type,
+      String processCategory,
       ProcessStatus status,
       int limit,
       int offset,
@@ -408,10 +408,14 @@ public class LanceTableDescriptor implements FormatTableDescriptor {
   }
 
   @Override
+  public List<String> getProcessTypesByCategory(String processCategory) {
+    return null;
+  }
+
+  @Override
   public List<OptimizingTaskInfo> getOptimizingTaskInfos(
       AmoroTable<?> amoroTable, String processId) {
-    // Optimizing task info is not yet supported for Lance
-    return Collections.emptyList();
+    return null;
   }
 
   @Override
@@ -479,7 +483,6 @@ public class LanceTableDescriptor implements FormatTableDescriptor {
     } finally {
       closeDataset(dataset);
     }
-
     return branchInfos;
   }
 

@@ -29,6 +29,7 @@ import org.apache.amoro.table.ChangeTable;
 import org.apache.amoro.table.MixedTable;
 import org.apache.amoro.table.PrimaryKeySpec;
 import org.apache.amoro.table.TableMetaStore;
+import org.apache.amoro.table.TableProperties;
 import org.apache.amoro.table.UnkeyedTable;
 import org.apache.amoro.utils.MixedFormatCatalogUtil;
 import org.apache.amoro.utils.MixedTableUtil;
@@ -160,7 +161,16 @@ public class MixedTables {
     ChangeTable changeStore =
         new BasicKeyedTable.ChangeInternalTable(
             identifier, useMixedTableOperation(change, io), io, catalogProperties);
-    return new BasicKeyedTable(keySpec, baseStore, changeStore);
+    MixedTable keyedTable = new BasicKeyedTable(keySpec, baseStore, changeStore);
+    if (MixedTableUtil.needChangeLogs(keyedTable)) {
+      keyedTable
+          .asKeyedTable()
+          .changeTable()
+          .manageSnapshots()
+          .createBranch(keyedTable.properties().get(TableProperties.MIXED_FORMAT_CHANGE_LOG_BRANCH))
+          .commit();
+    }
+    return keyedTable;
   }
 
   /**
@@ -227,7 +237,7 @@ public class MixedTables {
       change = tableMetaStore.doAs(changeBuilder::create);
       return change;
     } catch (RuntimeException e) {
-      LOG.warn("Create base store failed for reason: {}", e.getMessage());
+      LOG.warn("Create change store failed for reason: {}", e.getMessage());
       tableMetaStore.doAs(() -> icebergCatalog.dropTable(baseIdentifier, true));
       throw e;
     }

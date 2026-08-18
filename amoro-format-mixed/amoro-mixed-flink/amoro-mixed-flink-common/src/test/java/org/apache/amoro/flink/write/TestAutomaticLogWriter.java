@@ -60,7 +60,7 @@ import org.apache.iceberg.Schema;
 import org.apache.iceberg.UpdateProperties;
 import org.apache.iceberg.data.Record;
 import org.apache.iceberg.flink.FlinkSchemaUtil;
-import org.apache.iceberg.io.WriteResult;
+import org.apache.iceberg.flink.sink.FlinkWriteResult;
 import org.apache.iceberg.types.TypeUtil;
 import org.apache.kafka.clients.consumer.ConsumerRecords;
 import org.apache.kafka.clients.producer.ProducerConfig;
@@ -80,6 +80,7 @@ import java.time.Duration;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
@@ -172,26 +173,27 @@ public class TestAutomaticLogWriter extends FlinkTestBase {
           LocalDateTime.parse("2022-06-18 10:10:11", dtf)
         });
     List<Object[]> catchUpExpects = new LinkedList<>();
+    LocalDateTime catchUpBaseTime = LocalDateTime.now().truncatedTo(ChronoUnit.MICROS);
     catchUpExpects.add(
         new Object[] {
           1000014,
           "d",
-          LocalDateTime.now().minusSeconds(3).toEpochSecond(ZoneOffset.UTC),
-          LocalDateTime.now().minusSeconds(3)
+          catchUpBaseTime.minusSeconds(3).toEpochSecond(ZoneOffset.UTC),
+          catchUpBaseTime.minusSeconds(3)
         });
     catchUpExpects.add(
         new Object[] {
           1000021,
           "d",
-          LocalDateTime.now().minusSeconds(2).toEpochSecond(ZoneOffset.UTC),
-          LocalDateTime.now().minusSeconds(2)
+          catchUpBaseTime.minusSeconds(2).toEpochSecond(ZoneOffset.UTC),
+          catchUpBaseTime.minusSeconds(2)
         });
     catchUpExpects.add(
         new Object[] {
           1000015,
           "e",
-          LocalDateTime.now().minusSeconds(1).toEpochSecond(ZoneOffset.UTC),
-          LocalDateTime.now().minusSeconds(1)
+          catchUpBaseTime.minusSeconds(1).toEpochSecond(ZoneOffset.UTC),
+          catchUpBaseTime.minusSeconds(1)
         });
     expects.addAll(catchUpExpects);
 
@@ -256,12 +258,12 @@ public class TestAutomaticLogWriter extends FlinkTestBase {
     }
 
     List<Object[]> expects = new LinkedList<>();
-    List<WriteResult> results;
+    List<FlinkWriteResult> results;
     testKeyedTable.refresh();
     Assert.assertFalse(
         Boolean.parseBoolean(
             testKeyedTable.properties().getOrDefault(LOG_STORE_CATCH_UP.key(), "false")));
-    try (TestOneInputStreamOperatorIntern<RowData, WriteResult> harness =
+    try (TestOneInputStreamOperatorIntern<RowData, FlinkWriteResult> harness =
         createSingleProducer(1, jobId, topic, gap)) {
       DateTimeFormatter dtf = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
       expects.add(
@@ -314,7 +316,7 @@ public class TestAutomaticLogWriter extends FlinkTestBase {
 
     // check expects accuracy.
     Assert.assertEquals(3, results.size());
-    results.forEach(result -> Assert.assertEquals(1, result.dataFiles().length));
+    results.forEach(result -> Assert.assertEquals(1, result.writeResult().dataFiles().length));
     List<Object[]> expected = isGapNone ? expects : expects.subList(2, expects.size());
     checkLogstoreDataAccuracy(topic, expected);
     testKeyedTable.refresh();
@@ -350,7 +352,7 @@ public class TestAutomaticLogWriter extends FlinkTestBase {
             .collect(Collectors.toList()));
   }
 
-  public TestOneInputStreamOperatorIntern<RowData, WriteResult> createSingleProducer(
+  public TestOneInputStreamOperatorIntern<RowData, FlinkWriteResult> createSingleProducer(
       int maxParallelism, byte[] jobId, String topic, Duration writeLogstoreWatermarkGap)
       throws Exception {
     return createProducer(
@@ -364,7 +366,7 @@ public class TestAutomaticLogWriter extends FlinkTestBase {
         writeLogstoreWatermarkGap);
   }
 
-  private TestOneInputStreamOperatorIntern<RowData, WriteResult> createProducer(
+  private TestOneInputStreamOperatorIntern<RowData, FlinkWriteResult> createProducer(
       int maxParallelism,
       int parallelism,
       int subTaskId,
@@ -402,10 +404,10 @@ public class TestAutomaticLogWriter extends FlinkTestBase {
             (RowType) FLINK_SCHEMA.toRowDataType().getLogicalType(),
             tableLoader);
 
-    MixedFormatWriter<WriteResult> mixedFormatWriter =
+    MixedFormatWriter<FlinkWriteResult> mixedFormatWriter =
         new MixedFormatWriter<>(automaticLogWriter, streamWriter, metricsGenerator);
 
-    TestOneInputStreamOperatorIntern<RowData, WriteResult> harness =
+    TestOneInputStreamOperatorIntern<RowData, FlinkWriteResult> harness =
         new TestOneInputStreamOperatorIntern<>(
             mixedFormatWriter,
             maxParallelism,

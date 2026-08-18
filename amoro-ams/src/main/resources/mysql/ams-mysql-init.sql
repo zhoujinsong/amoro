@@ -31,6 +31,7 @@ CREATE TABLE `database_metadata`
 (
     `catalog_name`           varchar(64) NOT NULL COMMENT 'catalog name',
     `db_name`                varchar(128) NOT NULL COMMENT 'database name',
+    `properties`             mediumtext COMMENT 'Database properties',
     `table_count`            int(11) NOT NULL default 0,
     PRIMARY KEY (`catalog_name`, `db_name`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT 'database metadata';
@@ -149,40 +150,43 @@ CREATE TABLE `table_metadata`
 CREATE TABLE `table_runtime`
 (
     `table_id`                      bigint(20) NOT NULL,
-    `catalog_name`                  varchar(64) NOT NULL COMMENT 'Catalog name',
-    `db_name`                       varchar(128) NOT NULL COMMENT 'Database name',
-    `table_name`                    varchar(256) NOT NULL COMMENT 'Table name',
-    `current_snapshot_id`           bigint(20) NOT NULL DEFAULT '-1' COMMENT 'Base table current snapshot id',
-    `current_change_snapshotId`     bigint(20) DEFAULT NULL COMMENT 'Change table current snapshot id',
-    `last_optimized_snapshotId`     bigint(20) NOT NULL DEFAULT '-1' COMMENT 'last optimized snapshot id',
-    `last_optimized_change_snapshotId`     bigint(20) NOT NULL DEFAULT '-1' COMMENT 'last optimized change snapshot id',
-    `last_major_optimizing_time`    timestamp NULL DEFAULT NULL COMMENT 'Latest Major Optimize time for all partitions',
-    `last_minor_optimizing_time`    timestamp NULL DEFAULT NULL COMMENT 'Latest Minor Optimize time for all partitions',
-    `last_full_optimizing_time`     timestamp NULL DEFAULT NULL COMMENT 'Latest Full Optimize time for all partitions',
-    `optimizing_status_code`        int DEFAULT 700 COMMENT 'Table optimize status code: 100(FULL_OPTIMIZING), 200(MAJOR_OPTIMIZING), 300(MINOR_OPTIMIZING), 400(COMMITTING), 500(PLANING), 600(PENDING), 700(IDLE)',
-    `optimizing_status_start_time`  timestamp(3) default CURRENT_TIMESTAMP(3) COMMENT 'Table optimize status start time',
-    `optimizing_process_id`         bigint(20) NOT NULL COMMENT 'optimizing_procedure UUID',
-    `optimizer_group`               varchar(64) NOT NULL,
-    `table_config`                  mediumtext,
-    `optimizing_config`             mediumtext,
-    `pending_input`                 mediumtext,
-    `table_summary`                 mediumtext,
+    `group_name`                    varchar(64) NOT NULL,
+    `status_code`                   int DEFAULT 700 NOT NULL COMMENT 'Table runtime status code.',
+    `status_code_update_time`       timestamp(3) default CURRENT_TIMESTAMP(3) COMMENT 'Table runtime status code update time',
+    `table_config`                  mediumtext COMMENT 'table configuration cached from table.properties',
+    `table_summary`                 mediumtext COMMENT 'table summary for ams',
+    `bucket_id`          VARCHAR(4)  DEFAULT NULL COMMENT 'Bucket id to which the record table belongs',
     PRIMARY KEY (`table_id`),
-    UNIQUE KEY `table_index` (`catalog_name`,`db_name`,`table_name`),
-    INDEX idx_optimizer_status_and_time (optimizing_status_code, optimizing_status_start_time DESC)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT 'Optimize running information of each table' ROW_FORMAT=DYNAMIC;
+    INDEX idx_status_and_time (status_code, status_code_update_time DESC)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT 'Table running information of each table' ROW_FORMAT=DYNAMIC;
+
+
+CREATE TABLE `table_runtime_state` (
+  `state_id` bigint unsigned NOT NULL AUTO_INCREMENT COMMENT 'Primary key',
+  `table_id` bigint unsigned NOT NULL COMMENT 'Table identifier id',
+  `state_key` varchar(256) NOT NULL COMMENT 'Table Runtime state key',
+  `state_value` mediumtext COMMENT 'Table Runtime state value, string type',
+  `state_version` bigint NOT NULL DEFAULT '0' COMMENT 'Table runtime state version, auto inc when update',
+  `create_time` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT 'create time',
+  `update_time` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT 'update time',
+  PRIMARY KEY (`state_id`),
+  UNIQUE KEY `uniq_table_state_key` (`table_id`,`state_key`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='State of Table Runtimes';
 
 CREATE TABLE `table_process`
 (
     `process_id`                    bigint(20) NOT NULL COMMENT 'table process id',
     `table_id`                      bigint(20) NOT NULL COMMENT 'table id',
+    `external_process_identifier`   varchar(256) DEFAULT NULL COMMENT 'Table optimizing external processidentifier',
     `status`                        varchar(64) NOT NULL COMMENT 'Table optimizing status',
     `process_type`                  varchar(64) NOT NULL COMMENT 'Process action type',
     `process_stage`                 varchar(64) NOT NULL COMMENT 'Process current stage',
     `execution_engine`              varchar(64) NOT NULL COMMENT 'Execution engine',
+    `retry_number`                  int(11) NOT NULL DEFAULT 0 COMMENT 'Retry times',
     `create_time`                   timestamp DEFAULT CURRENT_TIMESTAMP COMMENT 'First plan time',
     `finish_time`                   timestamp NULL DEFAULT NULL COMMENT 'finish time or failed time',
     `fail_message`                  mediumtext DEFAULT NULL COMMENT 'Error message after task failed',
+    `process_parameters`            mediumtext COMMENT 'Table process parameters',
     `summary`                       mediumtext COMMENT 'Max change transaction id of these tasks',
     PRIMARY KEY (`process_id`),
     KEY  `table_index` (`table_id`, `create_time`)
@@ -301,3 +305,27 @@ CREATE TABLE `http_session` (
     PRIMARY KEY(`session_id`, `context_path`, `virtual_host`),
     KEY `idx_session_expiry` (`expiry_time`)
 ) ENGINE = InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='Http session store' ROW_FORMAT=DYNAMIC;
+
+CREATE TABLE IF NOT EXISTS ha_lease (
+  cluster_name       VARCHAR(64)   NOT NULL COMMENT 'AMS cluster name',
+  service_name       VARCHAR(64)   NOT NULL COMMENT 'Service name (AMS/TABLE_SERVICE/OPTIMIZING_SERVICE)',
+  node_id            VARCHAR(256)  NULL COMMENT 'Unique node identifier (host:port:uuid)',
+  node_ip            VARCHAR(64)   NULL COMMENT 'Node IP address',
+  server_info_json   TEXT          NULL COMMENT 'JSON encoded server info (AmsServerInfo)',
+  lease_expire_ts    BIGINT        NULL COMMENT 'Lease expiration timestamp (ms since epoch)',
+  version            INT           NOT NULL DEFAULT 0 COMMENT 'Optimistic lock version of the lease row',
+  updated_at         BIGINT        NOT NULL COMMENT 'Last update timestamp (ms since epoch)',
+  PRIMARY KEY (cluster_name, service_name),
+  KEY `idx_ha_lease_expire` (lease_expire_ts) COMMENT 'Index for querying expired leases',
+  KEY `idx_ha_lease_node` (node_id) COMMENT 'Index for querying leases by node ID'
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='HA lease table for leader election and heartbeat renewal';
+
+CREATE TABLE IF NOT EXISTS bucket_assignments (
+  cluster_name       VARCHAR(64)   NOT NULL COMMENT 'AMS cluster name',
+  node_key           VARCHAR(256) NOT NULL COMMENT 'Node key (host:thriftBindPort)',
+  server_info_json   TEXT         NULL COMMENT 'JSON encoded AmsServerInfo',
+  assignments_json   TEXT         NULL COMMENT 'JSON array of bucket IDs',
+  last_update_time   BIGINT       NOT NULL DEFAULT 0 COMMENT 'Last update timestamp (ms since epoch)',
+  node_heartbeat_ts  BIGINT       NOT NULL DEFAULT 0 COMMENT 'Per-node heartbeat timestamp updated only by the owning node (ms since epoch)',
+  PRIMARY KEY (cluster_name, node_key)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='Bucket ID assignments per AMS node for master-slave mode';

@@ -34,7 +34,6 @@ import org.apache.amoro.hive.catalog.MixedHiveCatalog;
 import org.apache.amoro.hive.utils.HiveTableUtil;
 import org.apache.amoro.hive.utils.UpgradeHiveTableUtil;
 import org.apache.amoro.mixed.CatalogLoader;
-import org.apache.amoro.optimizing.plan.AbstractOptimizingEvaluator;
 import org.apache.amoro.process.ProcessStatus;
 import org.apache.amoro.properties.CatalogMetaProperties;
 import org.apache.amoro.properties.HiveTableProperties;
@@ -52,9 +51,9 @@ import org.apache.amoro.server.dashboard.model.UpgradeStatus;
 import org.apache.amoro.server.dashboard.response.OkResponse;
 import org.apache.amoro.server.dashboard.response.PageResult;
 import org.apache.amoro.server.dashboard.utils.AmsUtil;
-import org.apache.amoro.server.dashboard.utils.CommonUtil;
 import org.apache.amoro.server.optimizing.OptimizingStatus;
 import org.apache.amoro.server.persistence.TableRuntimeMeta;
+import org.apache.amoro.server.process.TableProcessMeta;
 import org.apache.amoro.server.table.TableManager;
 import org.apache.amoro.shade.guava32.com.google.common.base.Function;
 import org.apache.amoro.shade.guava32.com.google.common.base.Preconditions;
@@ -72,6 +71,7 @@ import org.apache.amoro.table.descriptor.OptimizingProcessInfo;
 import org.apache.amoro.table.descriptor.OptimizingTaskInfo;
 import org.apache.amoro.table.descriptor.PartitionBaseInfo;
 import org.apache.amoro.table.descriptor.PartitionFileBaseInfo;
+import org.apache.amoro.table.descriptor.ProcessCategory;
 import org.apache.amoro.table.descriptor.ServerTableMeta;
 import org.apache.amoro.table.descriptor.TableSummary;
 import org.apache.amoro.table.descriptor.TagOrBranchInfo;
@@ -163,11 +163,16 @@ public class TableController {
       TableRuntimeMeta tableRuntimeMeta =
           tableManager.getTableRuntimeMata(serverTableIdentifier.get());
       if (tableRuntimeMeta != null) {
-        tableSummary.setOptimizingStatus(tableRuntimeMeta.getTableStatus().name());
-        AbstractOptimizingEvaluator.PendingInput tableRuntimeSummary =
-            tableRuntimeMeta.getTableSummary();
-        if (tableRuntimeSummary != null) {
-          tableSummary.setHealthScore(tableRuntimeSummary.getHealthScore());
+        OptimizingStatus status = OptimizingStatus.ofCode(tableRuntimeMeta.getStatusCode());
+        if (status != null) {
+          tableSummary.setOptimizingStatus(status.name());
+        }
+        org.apache.amoro.table.TableSummary summary = tableRuntimeMeta.getTableSummary();
+        if (summary != null) {
+          tableSummary.setHealthScore(summary.getHealthScore());
+          tableSummary.setSmallFileScore(summary.getSmallFileScore());
+          tableSummary.setEqualityDeleteScore(summary.getEqualityDeleteScore());
+          tableSummary.setPositionalDeleteScore(summary.getPositionalDeleteScore());
         }
       }
     } else {
@@ -347,6 +352,11 @@ public class TableController {
       type = null;
     }
 
+    String processCategory = ctx.queryParam("processCategory");
+    if (StringUtils.isBlank(processCategory)) {
+      processCategory = null;
+    }
+
     String status = ctx.queryParam("status");
     Integer page = ctx.queryParamAsClass("page", Integer.class).getOrDefault(1);
     Integer pageSize = ctx.queryParamAsClass("pageSize", Integer.class).getOrDefault(20);
@@ -363,6 +373,7 @@ public class TableController {
         tableDescriptor.getOptimizingProcessesInfo(
             tableIdentifier.buildTableIdentifier(),
             type,
+            processCategory,
             processStatus,
             limit,
             offset,
@@ -407,10 +418,33 @@ public class TableController {
     String catalog = ctx.pathParam("catalog");
     String db = ctx.pathParam("db");
     String table = ctx.pathParam("table");
+    String processCategory =
+        ctx.queryParamAsClass("processCategory", String.class).getOrDefault(null);
+    if (StringUtils.isBlank(processCategory)) {
+      processCategory = ProcessCategory.OPTIMIZING.getName();
+    }
     TableIdentifier tableIdentifier = TableIdentifier.of(catalog, db, table);
 
     Map<String, String> values =
-        tableDescriptor.getTableOptimizingTypes(tableIdentifier.buildTableIdentifier());
+        tableDescriptor.getTableProcessTypes(
+            tableIdentifier.buildTableIdentifier(), processCategory);
+    ctx.json(OkResponse.of(values));
+  }
+
+  public void getProcessTypes(Context ctx) {
+    String catalog = ctx.pathParam("catalog");
+    String db = ctx.pathParam("db");
+    String table = ctx.pathParam("table");
+    String processCategory =
+        ctx.queryParamAsClass("processCategory", String.class).getOrDefault(null);
+    if (StringUtils.isBlank(processCategory)) {
+      processCategory = ProcessCategory.OPTIMIZING.getName();
+    }
+    TableIdentifier tableIdentifier = TableIdentifier.of(catalog, db, table);
+
+    Map<String, String> values =
+        tableDescriptor.getTableProcessTypes(
+            tableIdentifier.buildTableIdentifier(), processCategory);
     ctx.json(OkResponse.of(values));
   }
 
@@ -671,20 +705,6 @@ public class TableController {
     ctx.json(OkResponse.of(catalogs));
   }
 
-  /**
-   * get single page query token.
-   *
-   * @param ctx - context for handling the request and response
-   */
-  public void getTableDetailTabToken(Context ctx) {
-    String catalog = ctx.pathParam("catalog");
-    String db = ctx.pathParam("db");
-    String table = ctx.pathParam("table");
-
-    String signCal = CommonUtil.generateTablePageToken(catalog, db, table);
-    ctx.json(OkResponse.of(signCal));
-  }
-
   public void getTableTags(Context ctx) {
     String catalog = ctx.pathParam("catalog");
     String database = ctx.pathParam("db");
@@ -729,7 +749,7 @@ public class TableController {
   }
 
   /**
-   * cancel the running optimizing process of one certain table.
+   * Cancel the running process of one certain table.
    *
    * @param ctx - context for handling the request and response
    */
@@ -748,11 +768,14 @@ public class TableController {
     ServerTableIdentifier serverTableIdentifier =
         tableManager.getServerTableIdentifier(
             TableIdentifier.of(catalog, db, table).buildTableIdentifier());
-    TableRuntimeMeta meta = tableManager.getTableRuntimeMata(serverTableIdentifier);
-    if (meta == null || meta.getOptimizingProcessId() != processId) {
-      throw new IllegalArgumentException(
-          String.format("Can't cancel optimizing process %s", processId));
-    }
+    TableProcessMeta processMeta = tableManager.getTableProcessMeta(processId);
+    Preconditions.checkState(
+        processMeta != null, "table process meta not found, processId: %s", processId);
+    Preconditions.checkState(
+        processMeta.getTableId() == serverTableIdentifier.getId(),
+        "table process meta tableId not match, processId: %s, tableId: %s",
+        processId,
+        serverTableIdentifier.getId());
 
     OptimizingService.Iface client =
         OptimizingClientPools.getClient(

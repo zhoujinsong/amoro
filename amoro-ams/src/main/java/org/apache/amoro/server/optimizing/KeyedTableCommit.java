@@ -23,6 +23,7 @@ import static org.apache.amoro.hive.op.UpdateHiveFiles.SYNC_DATA_TO_HIVE;
 
 import org.apache.amoro.api.CommitMetaProducer;
 import org.apache.amoro.data.DataFileType;
+import org.apache.amoro.data.FileNameRules;
 import org.apache.amoro.data.PrimaryKeyedFile;
 import org.apache.amoro.exception.OptimizingCommitException;
 import org.apache.amoro.hive.utils.TableTypeUtil;
@@ -34,9 +35,11 @@ import org.apache.amoro.optimizing.RewriteFilesOutput;
 import org.apache.amoro.optimizing.RewriteStageTask;
 import org.apache.amoro.shade.guava32.com.google.common.collect.Sets;
 import org.apache.amoro.table.MixedTable;
+import org.apache.amoro.table.TableProperties;
 import org.apache.amoro.utils.ContentFiles;
 import org.apache.amoro.utils.MixedTableUtil;
 import org.apache.commons.collections.CollectionUtils;
+import org.apache.iceberg.AppendFiles;
 import org.apache.iceberg.DataFile;
 import org.apache.iceberg.DeleteFile;
 import org.apache.iceberg.RewriteFiles;
@@ -101,6 +104,7 @@ public class KeyedTableCommit extends UnKeyedTableCommit {
     Set<DataFile> removedDataFiles = Sets.newHashSet();
     Set<DeleteFile> addedDeleteFiles = Sets.newHashSet();
     Set<DeleteFile> removedDeleteFiles = Sets.newHashSet();
+    Set<DataFile> addedChangeFiles = Sets.newHashSet();
 
     StructLikeMap<Long> partitionOptimizedSequence =
         MixedTableUtil.readOptimizedSequence(table.asKeyedTable());
@@ -132,10 +136,22 @@ public class KeyedTableCommit extends UnKeyedTableCommit {
       }
 
       RewriteFilesOutput output = taskRuntime.getTaskDescriptor().getOutput();
+
+      Set<DataFile> dataFiles = Sets.newHashSet();
+      Arrays.stream(output.getDataFiles())
+          .forEach(
+              file -> {
+                DataFileType fileType = FileNameRules.parseFileTypeInPath(file.path().toString());
+                if (fileType != null && fileType.equals(DataFileType.CHANGE_FILE)) {
+                  addedChangeFiles.add(file);
+                } else {
+                  dataFiles.add(file);
+                }
+              });
       if (CollectionUtils.isNotEmpty(hiveNewDataFiles)) {
         addedDataFiles.addAll(hiveNewDataFiles);
-      } else if (output.getDataFiles() != null) {
-        Collections.addAll(addedDataFiles, output.getDataFiles());
+      } else {
+        addedDataFiles.addAll(dataFiles);
       }
 
       if (output.getDeleteFiles() != null) {
@@ -144,7 +160,8 @@ public class KeyedTableCommit extends UnKeyedTableCommit {
     }
 
     try {
-      executeCommit(addedDataFiles, removedDataFiles, addedDeleteFiles, removedDeleteFiles);
+      executeCommit(
+          addedDataFiles, removedDataFiles, addedDeleteFiles, removedDeleteFiles, addedChangeFiles);
       LOG.info(
           "Successfully committed table {} in {} ms.",
           table.id(),
@@ -164,7 +181,8 @@ public class KeyedTableCommit extends UnKeyedTableCommit {
       Set<DataFile> addedDataFiles,
       Set<DataFile> removedDataFiles,
       Set<DeleteFile> addedDeleteFiles,
-      Set<DeleteFile> removedDeleteFiles) {
+      Set<DeleteFile> removedDeleteFiles,
+      Set<DataFile> addedChangeFiles) {
     // overwrite files
     OverwriteBaseFiles overwriteBaseFiles = new OverwriteBaseFiles(table.asKeyedTable());
     overwriteBaseFiles.set(SnapshotSummary.SNAPSHOT_PRODUCER, CommitMetaProducer.OPTIMIZE.name());
@@ -196,14 +214,24 @@ public class KeyedTableCommit extends UnKeyedTableCommit {
       }
     }
 
+    // add change files
+    if (CollectionUtils.isNotEmpty(addedChangeFiles) && MixedTableUtil.needChangeLogs(table)) {
+      String changeBranch = table.properties().get(TableProperties.MIXED_FORMAT_CHANGE_LOG_BRANCH);
+      AppendFiles appendChangeFiles =
+          table.asKeyedTable().changeTable().newAppend().toBranch(changeBranch);
+      addedChangeFiles.forEach(appendChangeFiles::appendFile);
+      appendChangeFiles.commit();
+    }
+
     LOG.info(
-        "{} optimize committed, delete {} files [{} posDelete files], "
-            + "add {} new files [{} posDelete files]",
+        "{} optimize committed, delete {} files/{} posDelete files, "
+            + "add {} new files/{} posDelete files, add {} change files",
         table.id(),
         removedDataFiles.size(),
         removedDeleteFiles.size(),
         addedDataFiles.size(),
-        addedDeleteFiles.size());
+        addedDeleteFiles.size(),
+        addedChangeFiles.size());
   }
 
   private boolean fileInPartitionNeedSkip(

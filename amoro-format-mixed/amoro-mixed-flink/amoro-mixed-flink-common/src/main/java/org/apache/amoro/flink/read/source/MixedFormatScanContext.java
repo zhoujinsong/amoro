@@ -171,6 +171,7 @@ public class MixedFormatScanContext extends ScanContext implements Serializable 
     private long limit = FlinkReadOptions.LIMIT_OPTION.defaultValue();
     private boolean includeColumnStats =
         FlinkReadOptions.INCLUDE_COLUMN_STATS_OPTION.defaultValue();
+    private Collection<String> includeStatsForColumns = null;
     private boolean exposeLocality;
     private Integer planParallelism =
         FlinkConfigOptions.TABLE_EXEC_ICEBERG_WORKER_POOL_SIZE.defaultValue();
@@ -178,7 +179,9 @@ public class MixedFormatScanContext extends ScanContext implements Serializable 
 
     private int maxAllowedPlanningFailures =
         FlinkReadOptions.MAX_ALLOWED_PLANNING_FAILURES_OPTION.defaultValue();
-
+    private String watermarkColumn = FlinkReadOptions.WATERMARK_COLUMN_OPTION.defaultValue();
+    private TimeUnit watermarkColumnTimeUnit =
+        FlinkReadOptions.WATERMARK_COLUMN_TIME_UNIT_OPTION.defaultValue();
     private String branch = FlinkReadOptions.BRANCH.defaultValue();
 
     private String tag = FlinkReadOptions.TAG.defaultValue();
@@ -188,10 +191,6 @@ public class MixedFormatScanContext extends ScanContext implements Serializable 
     private String endTag = FlinkReadOptions.END_TAG.defaultValue();
     private String scanStartupMode;
     private boolean batchMode = false;
-    private Collection<String> includeStatsForColumns = null;
-    private String watermarkColumn = FlinkReadOptions.WATERMARK_COLUMN_OPTION.defaultValue();
-    private TimeUnit watermarkColumnTimeUnit =
-        FlinkReadOptions.WATERMARK_COLUMN_TIME_UNIT_OPTION.defaultValue();
 
     private Builder() {}
 

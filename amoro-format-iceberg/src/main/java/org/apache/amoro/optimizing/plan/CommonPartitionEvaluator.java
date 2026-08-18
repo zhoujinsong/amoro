@@ -20,7 +20,9 @@ package org.apache.amoro.optimizing.plan;
 
 import org.apache.amoro.ServerTableIdentifier;
 import org.apache.amoro.config.OptimizingConfig;
+import org.apache.amoro.optimizing.HealthScoreInfo;
 import org.apache.amoro.optimizing.OptimizingType;
+import org.apache.amoro.optimizing.evaluation.MetadataBasedEvaluationEvent;
 import org.apache.amoro.shade.guava32.com.google.common.base.MoreObjects;
 import org.apache.amoro.shade.guava32.com.google.common.base.Preconditions;
 import org.apache.amoro.shade.guava32.com.google.common.collect.Sets;
@@ -46,6 +48,7 @@ public class CommonPartitionEvaluator implements PartitionEvaluator {
   protected final OptimizingConfig config;
   protected final long lastFullOptimizingTime;
   protected final long lastMinorOptimizingTime;
+  protected final long lastMajorOptimizingTime;
   protected final long fragmentSize;
   protected final long minTargetSize;
   protected final long planTime;
@@ -79,6 +82,9 @@ public class CommonPartitionEvaluator implements PartitionEvaluator {
   protected long posDeleteFileSize = 0L;
   protected long posDeleteFileRecords = 0L;
 
+  // mse stat
+  protected long fileSizeSquaredErrorSum = 0L;
+
   private long cost = -1;
   private Boolean necessary = null;
   private OptimizingType optimizingType = null;
@@ -90,7 +96,8 @@ public class CommonPartitionEvaluator implements PartitionEvaluator {
       Pair<Integer, StructLike> partition,
       long planTime,
       long lastMinorOptimizingTime,
-      long lastFullOptimizingTime) {
+      long lastFullOptimizingTime,
+      long lastMajorOptimizingTime) {
     this.identifier = identifier;
     this.config = config;
     this.partition = partition;
@@ -103,6 +110,7 @@ public class CommonPartitionEvaluator implements PartitionEvaluator {
     }
     this.planTime = planTime;
     this.lastMinorOptimizingTime = lastMinorOptimizingTime;
+    this.lastMajorOptimizingTime = lastMajorOptimizingTime;
     this.lastFullOptimizingTime = lastFullOptimizingTime;
     this.reachFullInterval =
         config.getFullTriggerInterval() >= 0
@@ -127,6 +135,11 @@ public class CommonPartitionEvaluator implements PartitionEvaluator {
     if (!config.isEnabled()) {
       return false;
     }
+    if (config.isMetadataBasedTriggerEnabled() && config.getEvaluationMseTolerance() > 0) {
+      // Update the file size squared error sum
+      updateFileSizeSquaredErrorSum(dataFile);
+    }
+
     if (isFragmentFile(dataFile)) {
       return addFragmentFile(dataFile, deletes);
     } else if (isUndersizedSegmentFile(dataFile)) {
@@ -205,6 +218,31 @@ public class CommonPartitionEvaluator implements PartitionEvaluator {
     }
 
     return false;
+  }
+
+  private void updateFileSizeSquaredErrorSum(DataFile dataFile) {
+    // Only accumulate squared error for files smaller than `minTargetSize`
+    // For files larger than or equal to minTargetSize, diffSize will be 0, contributing nothing to
+    // the error sum
+    long diffSize = minTargetSize - Math.min(dataFile.fileSizeInBytes(), minTargetSize);
+    if (diffSize <= 0) {
+      return;
+    }
+
+    // Prevent overflow for diffSize * diffSize by saturating to Long.MAX_VALUE
+    final long prod;
+    if (diffSize > Long.MAX_VALUE / diffSize) {
+      prod = Long.MAX_VALUE;
+    } else {
+      prod = diffSize * diffSize;
+    }
+
+    // Prevent overflow when adding to fileSizeSquaredErrorSum (saturate to Long.MAX_VALUE)
+    if (fileSizeSquaredErrorSum > Long.MAX_VALUE - prod) {
+      fileSizeSquaredErrorSum = Long.MAX_VALUE;
+    } else {
+      fileSizeSquaredErrorSum += prod;
+    }
   }
 
   protected boolean fileShouldFullOptimizing(DataFile dataFile, List<ContentFile<?>> deleteFiles) {
@@ -287,6 +325,19 @@ public class CommonPartitionEvaluator implements PartitionEvaluator {
   @Override
   public boolean isNecessary() {
     if (necessary == null) {
+      long lastPlanTime =
+          Math.max(
+              Math.max(lastMinorOptimizingTime, lastMajorOptimizingTime), lastFullOptimizingTime);
+      if (config.isMetadataBasedTriggerEnabled()
+          && !MetadataBasedEvaluationEvent.isReachFallbackInterval(config, lastPlanTime)) {
+        long fileCount = fragmentFileCount + undersizedSegmentFileCount;
+        if (!MetadataBasedEvaluationEvent.isPartitionPendingNecessary(
+            config, fileSizeSquaredErrorSum, fileCount)) {
+          LOG.debug("{} not necessary due to metadata-based evaluation, {}", name(), this);
+          necessary = false;
+          return false;
+        }
+      }
       if (isFullOptimizing()) {
         necessary = isFullNecessary();
       } else {
@@ -392,23 +443,27 @@ public class CommonPartitionEvaluator implements PartitionEvaluator {
   }
 
   @Override
-  public int getHealthScore() {
+  public HealthScoreInfo getHealthScore() {
     long dataFilesSize = getFragmentFileSize() + getSegmentFileSize();
     long dataFiles = getFragmentFileCount() + getSegmentFileCount();
     long dataRecords = getFragmentFileRecords() + getSegmentFileRecords();
 
-    double averageDataFileSize = dataFilesSize / dataFiles;
+    double averageDataFileSize = dataFiles > 0 ? (double) dataFilesSize / dataFiles : 0;
     double eqDeleteRatio = getNormalizedRatio(equalityDeleteFileRecords, dataRecords);
     double posDeleteRatio = getNormalizedRatio(posDeleteFileRecords, dataRecords);
 
     double tablePenaltyFactor = getTablePenaltyFactor(dataFiles, dataFilesSize);
-    return (int)
-        Math.ceil(
-            100
-                - tablePenaltyFactor
-                    * (40 * getSmallFilePenaltyFactor(averageDataFileSize)
-                        + 40 * getEqDeletePenaltyFactor(eqDeleteRatio)
-                        + 20 * getPosDeletePenaltyFactor(posDeleteRatio)));
+
+    int smallFileScore =
+        (int)
+            Math.ceil(
+                40 - tablePenaltyFactor * 40 * getSmallFilePenaltyFactor(averageDataFileSize));
+    int eqDeleteScore =
+        (int) Math.ceil(40 - tablePenaltyFactor * 40 * getEqDeletePenaltyFactor(eqDeleteRatio));
+    int posDeleteScore =
+        (int) Math.ceil(20 - tablePenaltyFactor * 20 * getPosDeletePenaltyFactor(posDeleteRatio));
+
+    return new HealthScoreInfo(smallFileScore, eqDeleteScore, posDeleteScore);
   }
 
   private double getEqDeletePenaltyFactor(double eqDeleteRatio) {
@@ -504,6 +559,10 @@ public class CommonPartitionEvaluator implements PartitionEvaluator {
     return posDeleteFileRecords;
   }
 
+  public long getFileSizeSquaredErrorSum() {
+    return fileSizeSquaredErrorSum;
+  }
+
   public static class Weight implements PartitionEvaluator.Weight {
 
     private final long cost;
@@ -527,6 +586,7 @@ public class CommonPartitionEvaluator implements PartitionEvaluator {
         .add("undersizedSegmentSize", minTargetSize)
         .add("planTime", planTime)
         .add("lastMinorOptimizeTime", lastMinorOptimizingTime)
+        .add("lastMajorOptimizeTime", lastMajorOptimizingTime)
         .add("lastFullOptimizeTime", lastFullOptimizingTime)
         .add("fragmentFileCount", fragmentFileCount)
         .add("fragmentFileSize", fragmentFileSize)

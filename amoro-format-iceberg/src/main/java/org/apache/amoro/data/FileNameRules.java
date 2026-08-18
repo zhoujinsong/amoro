@@ -18,7 +18,6 @@
 
 package org.apache.amoro.data;
 
-import org.apache.amoro.Constants;
 import org.apache.amoro.io.writer.TaskWriterKey;
 import org.apache.amoro.shade.guava32.com.google.common.base.Preconditions;
 import org.apache.amoro.utils.IdGenerator;
@@ -184,19 +183,18 @@ public class FileNameRules {
   }
 
   /**
-   * Parse file type.
+   * Parse file type from file path. Return NULL if path is not file format of mixed-format tables.
    *
    * @param path - path
-   * @param tableType - table type, base/change
    * @return file type
    */
-  public static DataFileType parseFileType(String path, String tableType) {
-    if (Constants.INNER_TABLE_CHANGE.equals(tableType)) {
-      return parseFileTypeForChange(path);
-    } else if (Constants.INNER_TABLE_BASE.equals(tableType)) {
-      return parseFileTypeForBase(path);
+  public static DataFileType parseFileTypeInPath(String path) {
+    String fileName = TableFileUtil.getFileName(path);
+    Matcher matcher = KEYED_FILE_NAME_PATTERN.matcher(fileName);
+    if (matchMixedFileFormat(matcher)) {
+      return DataFileType.ofShortName(matcher.group(2));
     } else {
-      throw new IllegalArgumentException("unknown tableType " + tableType);
+      return null;
     }
   }
 

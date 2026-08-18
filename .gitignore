@@ -14,13 +14,17 @@
 
 # gradle build
 .gradle
-build
+build/apache-maven*
 gradle/
 out
 gradle/wrapper/gradle-wrapper.jar
 
+.mvn/wrapper/*.jar
+.mvn/maven.config
+
 __pycache__/
 *.py[cod]
+.venv/
 .eggs/
 .tox/
 env/
@@ -44,6 +48,8 @@ metastore_db/
 
 # Python stuff
 python/.mypy_cache/
+.mypy_cache/
+.ruff_cache/
 
 # logs
 logs/
@@ -69,6 +75,13 @@ conf/
 # dashboard static resources
 amoro-web/src/main/resources/static/
 amoro-web/node/
+
+# Hugo generated directories
+public
+resources
+!javadoc/resources
+!amoro-ams/src/main/resources/
+!amoro-ams/src/main/resources/**
 
 !dist/src/main/amoro-bin/bin/
 !dist/src/main/amoro-bin/conf/

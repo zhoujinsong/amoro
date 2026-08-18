@@ -52,6 +52,7 @@ public class MixedHiveGenericMergeDataReader extends AbstractMixedHiveMergeDataR
       boolean reuseContainer,
       StructLikeCollections structLikeCollections,
       boolean reuseChangeDataCache,
+      boolean needChangeLogs,
       Map<String, String> properties) {
     super(
         fileIO,
@@ -64,6 +65,7 @@ public class MixedHiveGenericMergeDataReader extends AbstractMixedHiveMergeDataR
         reuseContainer,
         structLikeCollections,
         reuseChangeDataCache,
+        needChangeLogs,
         properties);
   }
 

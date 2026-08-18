@@ -18,40 +18,26 @@
 
 package org.apache.amoro.process;
 
+import org.apache.amoro.ServerTableIdentifier;
 import org.apache.amoro.TableRuntime;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
-/**
- * An abstract table process to handle table state.
- *
- * @param <T>
- */
-public abstract class TableProcess<T extends TableProcessState> implements AmoroProcess<T> {
+/** An abstract table process to handle table state. */
+public abstract class TableProcess implements AmoroProcess {
 
-  protected final T state;
-  protected final TableRuntime tableRuntime;
+  public static final Logger LOG = LoggerFactory.getLogger(TableProcess.class);
+
   private final SimpleFuture submitFuture = new SimpleFuture();
   private final SimpleFuture completeFuture = new SimpleFuture();
 
-  protected TableProcess(T state, TableRuntime tableRuntime) {
-    this.state = state;
+  protected final TableRuntime tableRuntime;
+  private final ExecuteEngine executeEngine;
+
+  protected TableProcess(TableRuntime tableRuntime, ExecuteEngine engine) {
     this.tableRuntime = tableRuntime;
+    this.executeEngine = engine;
   }
-
-  public TableRuntime getTableRuntime() {
-    return tableRuntime;
-  }
-
-  @Override
-  public T getState() {
-    return state;
-  }
-
-  @Override
-  public ProcessStatus getStatus() {
-    return state.getStatus();
-  }
-
-  protected abstract void closeInternal();
 
   @Override
   public SimpleFuture getSubmitFuture() {
@@ -61,5 +47,22 @@ public abstract class TableProcess<T extends TableProcessState> implements Amoro
   @Override
   public SimpleFuture getCompleteFuture() {
     return completeFuture;
+  }
+
+  public ServerTableIdentifier getTableIdentifier() {
+    return tableRuntime.getTableIdentifier();
+  }
+
+  @Override
+  public String getExecutionEngine() {
+    return executeEngine.name();
+  }
+
+  public TableRuntime getTableRuntime() {
+    return tableRuntime;
+  }
+
+  public String getProcessStage() {
+    return "default";
   }
 }

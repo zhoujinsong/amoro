@@ -27,6 +27,9 @@ export interface IHttpResponse {
 }
 export interface UserInfo {
   userName: string
+  role?: string
+  roles?: string[]
+  privileges?: string[]
   token?: string
 }
 
@@ -70,6 +73,9 @@ export interface IBaseDetailInfo {
   tableFormat: string
   hasPartition: boolean
   healthScore: number
+  smallFileScore: number
+  equalityDeleteScore: number
+  positionalDeleteScore: number
   comment: string
 }
 

@@ -22,7 +22,7 @@ import org.apache.amoro.ServerTableIdentifier;
 import org.apache.amoro.metrics.Metric;
 import org.apache.amoro.metrics.MetricDefine;
 import org.apache.amoro.metrics.MetricKey;
-import org.apache.amoro.server.metrics.MetricRegistry;
+import org.apache.amoro.metrics.MetricRegistry;
 import org.apache.amoro.shade.guava32.com.google.common.collect.ImmutableMap;
 import org.apache.amoro.shade.guava32.com.google.common.collect.Lists;
 
@@ -54,8 +54,16 @@ public abstract class AbstractTableMetrics {
 
   public void register(MetricRegistry registry) {
     if (globalRegistry == null) {
-      registerMetrics(registry);
-      globalRegistry = registry;
+      try {
+        registerMetrics(registry);
+        globalRegistry = registry;
+      } catch (Exception e) {
+        // Roll back any metrics that were partially registered before the failure so that the
+        // next retry call finds a clean state (globalRegistry stays null, partial keys removed).
+        registeredMetricKeys.forEach(registry::unregister);
+        registeredMetricKeys.clear();
+        throw e;
+      }
     }
   }
 

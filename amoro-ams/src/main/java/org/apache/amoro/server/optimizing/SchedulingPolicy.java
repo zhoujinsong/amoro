@@ -22,16 +22,17 @@ import org.apache.amoro.ServerTableIdentifier;
 import org.apache.amoro.resource.ResourceGroup;
 import org.apache.amoro.server.optimizing.sorter.QuotaOccupySorter;
 import org.apache.amoro.server.optimizing.sorter.SorterFactory;
-import org.apache.amoro.server.table.DefaultOptimizingState;
 import org.apache.amoro.server.table.DefaultTableRuntime;
 import org.apache.amoro.shade.guava32.com.google.common.annotations.VisibleForTesting;
 import org.apache.amoro.shade.guava32.com.google.common.collect.Maps;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.Iterator;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.ServiceLoader;
@@ -115,10 +116,6 @@ public class SchedulingPolicy {
   private Comparator<DefaultTableRuntime> createSorterByPolicy() {
     if (sorterFactoryCache.get(policyName) != null) {
       SorterFactory sorterFactory = sorterFactoryCache.get(policyName);
-      LOG.debug(
-          "Using sorter instance {} corresponding to the scheduling policy {}",
-          sorterFactory.getClass().getName(),
-          policyName);
       return sorterFactory.createComparator();
     } else {
       throw new IllegalArgumentException("Unsupported scheduling policy: " + policyName);
@@ -152,26 +149,25 @@ public class SchedulingPolicy {
   private void fillSkipSet(Set<ServerTableIdentifier> originalSet) {
     long currentTime = System.currentTimeMillis();
     tableRuntimeMap.values().stream()
-        .map(DefaultTableRuntime::getOptimizingState)
         .filter(
-            optimizingState -> {
+            tableRuntime -> {
               // 强制触发的表不加入跳过集合（即不跳过，一定会被调度）
               // 注意：这里只检查不消费，标记在scheduleTable选中表后才消费
-              if (forceTriggerTables.contains(optimizingState.getTableIdentifier())) {
+              if (forceTriggerTables.contains(tableRuntime.getTableIdentifier())) {
                 return false;
               }
-              return !isTablePending(optimizingState)
-                  || currentTime - optimizingState.getLastPlanTime()
-                      < optimizingState.getOptimizingConfig().getMinPlanInterval();
+              return !isTablePending(tableRuntime)
+                  || currentTime - tableRuntime.getLastPlanTime()
+                      < tableRuntime.getOptimizingConfig().getMinPlanInterval();
             })
         .forEach(tableRuntime -> originalSet.add(tableRuntime.getTableIdentifier()));
   }
 
-  private boolean isTablePending(DefaultOptimizingState optimizingState) {
-    return optimizingState.getOptimizingStatus() == OptimizingStatus.PENDING
-        && (optimizingState.getLastOptimizedSnapshotId() != optimizingState.getCurrentSnapshotId()
-            || optimizingState.getLastOptimizedChangeSnapshotId()
-                != optimizingState.getCurrentChangeSnapshotId());
+  private boolean isTablePending(DefaultTableRuntime tableRuntime) {
+    return tableRuntime.getOptimizingStatus() == OptimizingStatus.PENDING
+        && (tableRuntime.getLastOptimizedSnapshotId() != tableRuntime.getCurrentSnapshotId()
+            || tableRuntime.getLastOptimizedChangeSnapshotId()
+                != tableRuntime.getCurrentChangeSnapshotId());
   }
 
   public void addTable(DefaultTableRuntime tableRuntime) {
@@ -195,5 +191,19 @@ public class SchedulingPolicy {
   @VisibleForTesting
   Map<ServerTableIdentifier, DefaultTableRuntime> getTableRuntimeMap() {
     return tableRuntimeMap;
+  }
+
+  /**
+   * Copy the current table runtimes under {@code tableLock}. {@code tableRuntimeMap} is a plain
+   * {@link HashMap} whose canonical accesses all hold the lock, so callers on other threads (e.g.
+   * the dynamic-allocation scale keeper) must iterate a snapshot instead of the live map.
+   */
+  public List<DefaultTableRuntime> snapshotTableRuntimes() {
+    tableLock.lock();
+    try {
+      return new ArrayList<>(tableRuntimeMap.values());
+    } finally {
+      tableLock.unlock();
+    }
   }
 }

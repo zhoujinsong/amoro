@@ -25,7 +25,7 @@ import org.apache.amoro.data.DataTreeNode;
 import org.apache.amoro.data.PrimaryKeyedFile;
 import org.apache.amoro.optimizing.MixedIcebergOptimizingDataReader;
 import org.apache.amoro.optimizing.MixedIcebergRewriteExecutorFactory;
-import org.apache.amoro.optimizing.OptimizingInputProperties;
+import org.apache.amoro.optimizing.TaskProperties;
 import org.apache.amoro.shade.guava32.com.google.common.collect.Lists;
 import org.apache.amoro.shade.guava32.com.google.common.collect.Maps;
 import org.apache.amoro.shade.guava32.com.google.common.collect.Sets;
@@ -59,7 +59,8 @@ public class MixedIcebergPartitionPlan extends AbstractPartitionPlan {
       Pair<Integer, StructLike> partition,
       long planTime,
       long lastMinorOptimizingTime,
-      long lastFullOptimizingTime) {
+      long lastFullOptimizingTime,
+      long lastMajorOptimizingTime) {
     super(
         identifier,
         table,
@@ -67,7 +68,8 @@ public class MixedIcebergPartitionPlan extends AbstractPartitionPlan {
         partition,
         planTime,
         lastMinorOptimizingTime,
-        lastFullOptimizingTime);
+        lastFullOptimizingTime,
+        lastMajorOptimizingTime);
     this.partitionProperties = TablePropertyUtil.getPartitionProperties(table, partition.second());
   }
 
@@ -93,9 +95,11 @@ public class MixedIcebergPartitionPlan extends AbstractPartitionPlan {
   }
 
   @Override
-  protected OptimizingInputProperties buildTaskProperties() {
-    OptimizingInputProperties properties = new OptimizingInputProperties();
-    properties.setExecutorFactoryImpl(MixedIcebergRewriteExecutorFactory.class.getName());
+  protected Map<String, String> buildTaskProperties() {
+    Map<String, String> properties = Maps.newHashMap();
+    properties.put(
+        TaskProperties.TASK_EXECUTOR_FACTORY_IMPL,
+        MixedIcebergRewriteExecutorFactory.class.getName());
     return properties;
   }
 
@@ -122,7 +126,8 @@ public class MixedIcebergPartitionPlan extends AbstractPartitionPlan {
         planTime,
         isKeyedTable(),
         lastMinorOptimizingTime,
-        lastFullOptimizingTime);
+        lastFullOptimizingTime,
+        lastMajorOptimizingTime);
   }
 
   public static class MixedIcebergPartitionEvaluator extends CommonPartitionEvaluator {
@@ -138,9 +143,16 @@ public class MixedIcebergPartitionPlan extends AbstractPartitionPlan {
         long planTime,
         boolean keyedTable,
         long lastMinorOptimizingTime,
-        long lastFullOptimizingTime) {
+        long lastFullOptimizingTime,
+        long lastMajorOptimizingTime) {
       super(
-          identifier, config, partition, planTime, lastMinorOptimizingTime, lastFullOptimizingTime);
+          identifier,
+          config,
+          partition,
+          planTime,
+          lastMinorOptimizingTime,
+          lastFullOptimizingTime,
+          lastMajorOptimizingTime);
       this.keyedTable = keyedTable;
       String optimizedTime = partitionProperties.get(TableProperties.PARTITION_BASE_OPTIMIZED_TIME);
       long lastBaseOptimizedTime = optimizedTime == null ? 0 : Long.parseLong(optimizedTime);
@@ -408,12 +420,18 @@ public class MixedIcebergPartitionPlan extends AbstractPartitionPlan {
     public void splitFileTree(List<FileTree> collector, Predicate<FileTree> canSplit) {
       if (canSplit.test(this)) {
         if (left == null) {
-          left = new FileTree(node.left(), rewriteDataFiles, rewritePosDataFiles);
+          left = new FileTree(node.left());
         }
+        // Always propagate current node's files to children, so that files
+        // covering a wider key range are not lost when splitting.
+        left.rewriteDataFiles.putAll(rewriteDataFiles);
+        left.rewritePosDataFiles.putAll(rewritePosDataFiles);
         left.splitFileTree(collector, canSplit);
         if (right == null) {
-          right = new FileTree(node.right(), rewriteDataFiles, rewritePosDataFiles);
+          right = new FileTree(node.right());
         }
+        right.rewriteDataFiles.putAll(rewriteDataFiles);
+        right.rewritePosDataFiles.putAll(rewritePosDataFiles);
         right.splitFileTree(collector, canSplit);
       } else {
         collector.add(this);
@@ -530,23 +548,41 @@ public class MixedIcebergPartitionPlan extends AbstractPartitionPlan {
     @Override
     public boolean test(FileTree fileTree) {
       if (!super.test(fileTree)) {
-        long changeRecords =
-            fileTree.rewriteDataFiles.keySet().stream()
-                .filter(file -> ((PrimaryKeyedFile) file).type() == DataFileType.CHANGE_FILE)
-                .mapToLong(
-                    file -> {
-                      DataTreeNode fileNode = ((PrimaryKeyedFile) file).node();
-                      if (fileTree.node.isSonOf(fileNode)) {
-                        return file.recordCount()
-                            / ((fileTree.node.getMask() + 1) / (fileNode.getMask() + 1));
-                      }
-                      return file.recordCount();
-                    })
-                .sum();
+        long changeRecords = countChangeRecords(fileTree);
         return changeRecords > splitChangeRecords;
       } else {
         return true;
       }
+    }
+
+    /**
+     * Recursively count change records in the entire subtree, including files directly on this node
+     * and all descendant nodes.
+     *
+     * <p>For files whose node is an ancestor of the current tree node (covering a wider key range),
+     * the record count is proportionally estimated based on the mask difference.
+     */
+    private long countChangeRecords(FileTree fileTree) {
+      long count =
+          fileTree.rewriteDataFiles.keySet().stream()
+              .filter(file -> ((PrimaryKeyedFile) file).type() == DataFileType.CHANGE_FILE)
+              .mapToLong(
+                  file -> {
+                    DataTreeNode fileNode = ((PrimaryKeyedFile) file).node();
+                    if (fileTree.node.isSonOf(fileNode)) {
+                      return file.recordCount()
+                          / ((fileTree.node.getMask() + 1) / (fileNode.getMask() + 1));
+                    }
+                    return file.recordCount();
+                  })
+              .sum();
+      if (fileTree.left != null) {
+        count += countChangeRecords(fileTree.left);
+      }
+      if (fileTree.right != null) {
+        count += countChangeRecords(fileTree.right);
+      }
+      return count;
     }
   }
 }

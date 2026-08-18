@@ -35,6 +35,7 @@ import org.apache.iceberg.io.FileAppenderFactory;
 public class GenericChangeTaskWriter extends ChangeTaskWriter<Record> {
 
   private final Schema joinSchema;
+  private final Schema writeSchema;
   private final InternalRecordWrapper wrapper;
   private final ChangeAction writeAction;
 
@@ -61,6 +62,7 @@ public class GenericChangeTaskWriter extends ChangeTaskWriter<Record> {
         spec,
         primaryKeySpec,
         orderedWriter);
+    this.writeSchema = schema;
     this.joinSchema = SchemaUtil.changeWriteSchema(schema);
     this.wrapper = new InternalRecordWrapper(schema.asStruct());
     this.writeAction = writeAction;
@@ -75,7 +77,7 @@ public class GenericChangeTaskWriter extends ChangeTaskWriter<Record> {
   protected Record appendMetaColumns(Record data, Long fileOffset) {
     GenericRecord joinRecord = GenericRecord.create(joinSchema);
     int i = 0;
-    for (; i < data.size(); i++) {
+    for (; i < writeSchema.columns().size(); i++) {
       joinRecord.set(i, data.get(i));
     }
     joinRecord.set(i, fileOffset);

@@ -21,7 +21,9 @@ package org.apache.amoro.server.dashboard;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 
+import org.apache.amoro.Action;
 import org.apache.amoro.AmoroTable;
+import org.apache.amoro.IcebergActions;
 import org.apache.amoro.ServerTableIdentifier;
 import org.apache.amoro.TableFormat;
 import org.apache.amoro.formats.AmoroCatalogTestHelper;
@@ -49,6 +51,7 @@ import org.junit.runner.RunWith;
 import org.junit.runners.Parameterized;
 
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -74,6 +77,86 @@ public class TestIcebergServerTableDescriptor extends TestServerTableDescriptor 
         .allowIncompatibleChanges()
         .addColumn("new_col", Types.IntegerType.get())
         .commit();
+  }
+
+  @Test
+  public void testGetTablePartitions() {
+    // The default test table is partitioned by 'age' field (see
+    // IcebergHadoopCatalogTestHelper.SPEC)
+    org.apache.iceberg.Table icebergTable = getTable();
+    Assert.assertTrue("Test table should be partitioned", icebergTable.spec().isPartitioned());
+
+    // Add some data files to create partitions
+    org.apache.iceberg.DataFile file1 =
+        org.apache.iceberg.DataFiles.builder(icebergTable.spec())
+            .withPath("/path/to/data-a.parquet")
+            .withFileSizeInBytes(100)
+            .withRecordCount(10)
+            .build();
+    icebergTable.newAppend().appendFile(file1).commit();
+
+    // Get partitions using descriptor
+    MixedAndIcebergTableDescriptor descriptor = new MixedAndIcebergTableDescriptor();
+    List<org.apache.amoro.table.descriptor.PartitionBaseInfo> partitions =
+        descriptor.getTablePartitions(getAmoroCatalog().loadTable(TEST_DB, TEST_TABLE));
+
+    // Verify we got partition info - should have at least 1 partition after adding a file
+    Assert.assertNotNull(partitions);
+    Assert.assertTrue("Should have at least 1 partition", partitions.size() > 0);
+
+    // Verify file count is correct
+    long totalFiles = partitions.stream().mapToLong(p -> p.getFileCount()).sum();
+    Assert.assertEquals("Should have 1 file total", 1, totalFiles);
+
+    // Verify we used PARTITIONS metadata table which provides fileSize and lastCommitTime
+    // Year 2100 in milliseconds - any reasonable timestamp must be below this
+    long year2100InMillis = 4102444800000L;
+    for (org.apache.amoro.table.descriptor.PartitionBaseInfo partition : partitions) {
+      // File size should be available from PARTITIONS metadata table
+      Assert.assertTrue(
+          "FileSize should be available from PARTITIONS metadata table",
+          partition.getFileSize() >= 0);
+      // Last commit time should be available and in milliseconds (not microseconds)
+      Assert.assertTrue("LastCommitTime should be positive", partition.getLastCommitTime() > 0);
+      Assert.assertTrue(
+          "LastCommitTime should be in milliseconds, not microseconds (got "
+              + partition.getLastCommitTime()
+              + ")",
+          partition.getLastCommitTime() < year2100InMillis);
+    }
+  }
+
+  @Test
+  public void testGetTablePartitionsFallback() {
+    // Test the fallback path by using a custom descriptor that forces fallback
+    org.apache.iceberg.Table icebergTable = getTable();
+    Assert.assertTrue("Test table should be partitioned", icebergTable.spec().isPartitioned());
+
+    // Add data file
+    org.apache.iceberg.DataFile file1 =
+        org.apache.iceberg.DataFiles.builder(icebergTable.spec())
+            .withPath("/path/to/fallback-data.parquet")
+            .withFileSizeInBytes(200)
+            .withRecordCount(20)
+            .build();
+    icebergTable.newAppend().appendFile(file1).commit();
+
+    // Use the fallback method directly
+    TestMixedAndIcebergTableDescriptor testDescriptor = new TestMixedAndIcebergTableDescriptor();
+    List<org.apache.amoro.table.descriptor.PartitionBaseInfo> partitions =
+        testDescriptor.testCollectPartitionsFromFileScan(icebergTable);
+
+    // Verify fallback works correctly
+    Assert.assertNotNull(partitions);
+    Assert.assertTrue("Fallback should return at least 1 partition", partitions.size() > 0);
+
+    // Verify file count
+    long totalFiles = partitions.stream().mapToLong(p -> p.getFileCount()).sum();
+    Assert.assertEquals("Fallback should count files correctly", 1, totalFiles);
+
+    // Verify fallback calculates actual values (not 0 like PARTITIONS table)
+    long totalSize = partitions.stream().mapToLong(p -> p.getFileSize()).sum();
+    Assert.assertTrue("Fallback should calculate actual file size (not 0)", totalSize > 0);
   }
 
   @Test
@@ -220,7 +303,7 @@ public class TestIcebergServerTableDescriptor extends TestServerTableDescriptor 
     doReturn(tableIdentifier).when(table).id();
 
     Pair<List<OptimizingProcessInfo>, Integer> res =
-        descriptor.getOptimizingProcessesInfo(table, null, null, 4, 4, null, null);
+        descriptor.getOptimizingProcessesInfo(table, null, "OPTIMIZING", null, 4, 4, null, null);
     Integer expectReturnItemSizeForNoTypeNoStatusOffset0Limit5 = 4;
     Integer expectTotalForNoTypeNoStatusOffset0Limit5 = 10;
     Assert.assertEquals(
@@ -228,7 +311,8 @@ public class TestIcebergServerTableDescriptor extends TestServerTableDescriptor 
     Assert.assertEquals(expectTotalForNoTypeNoStatusOffset0Limit5, res.getRight());
 
     res =
-        descriptor.getOptimizingProcessesInfo(table, null, ProcessStatus.SUCCESS, 5, 0, null, null);
+        descriptor.getOptimizingProcessesInfo(
+            table, null, "OPTIMIZING", ProcessStatus.SUCCESS, 5, 0, null, null);
     Integer expectReturnItemSizeForOnlyStatusOffset0limit5 = 5;
     Integer expectedTotalForOnlyStatusOffset0Limit5 = 7;
     Assert.assertEquals(
@@ -237,7 +321,7 @@ public class TestIcebergServerTableDescriptor extends TestServerTableDescriptor 
 
     res =
         descriptor.getOptimizingProcessesInfo(
-            table, OptimizingType.MINOR.name(), null, 5, 0, null, null);
+            table, OptimizingType.MINOR.name(), "OPTIMIZING", null, 5, 0, null, null);
     Integer expectedRetItemsSizeForOnlyTypeOffset0Limit5 = 4;
     Integer expectedRetTotalForOnlyTypeOffset0Limit5 = 4;
     Assert.assertEquals(
@@ -246,12 +330,98 @@ public class TestIcebergServerTableDescriptor extends TestServerTableDescriptor 
 
     res =
         descriptor.getOptimizingProcessesInfo(
-            table, OptimizingType.MINOR.name(), ProcessStatus.SUCCESS, 2, 2, null, null);
+            table,
+            OptimizingType.MINOR.name(),
+            "OPTIMIZING",
+            ProcessStatus.SUCCESS,
+            2,
+            2,
+            null,
+            null);
     Integer expectedRetItemSizeForBothTypeAndStatusOffset2Limit2 = 2;
     Integer expectedRetTotalForBothTypeAndStatusOffset2Limit2 = 4;
     Assert.assertEquals(
         expectedRetItemSizeForBothTypeAndStatusOffset2Limit2, (Integer) res.getLeft().size());
     Assert.assertEquals(expectedRetTotalForBothTypeAndStatusOffset2Limit2, res.getRight());
+  }
+
+  @Test
+  public void testProcessCategoryFiltering() {
+    TestMixedAndIcebergTableDescriptor descriptor = new TestMixedAndIcebergTableDescriptor();
+
+    String catalogName = "catalog1";
+    String dbName = "db1";
+    String tableName = "table1";
+
+    ServerTableIdentifier identifier =
+        ServerTableIdentifier.of(1L, catalogName, dbName, tableName, TableFormat.ICEBERG);
+    descriptor.insertTable(identifier);
+    MetricsSummary dummySummary = new MetricsSummary();
+    dummySummary.setNewDeleteFileCnt(1);
+    dummySummary.setNewDataFileCnt(1);
+    dummySummary.setNewDataSize(1);
+    dummySummary.setNewDeleteSize(1);
+
+    // Insert OPTIMIZING processes: MAJOR, MINOR
+    descriptor.insertOptimizingProcess(
+        identifier,
+        1L,
+        1,
+        1,
+        ProcessStatus.SUCCESS,
+        OptimizingType.MAJOR,
+        1L,
+        dummySummary,
+        Collections.emptyMap(),
+        Collections.emptyMap());
+    descriptor.insertOptimizingProcess(
+        identifier,
+        2L,
+        2L,
+        2L,
+        ProcessStatus.SUCCESS,
+        OptimizingType.MINOR,
+        2L,
+        dummySummary,
+        Collections.emptyMap(),
+        Collections.emptyMap());
+
+    // Insert CLEANUP processes: EXPIRE_SNAPSHOTS, CLEAN_ORPHAN
+    descriptor.insertIcebergActionProcess(
+        identifier, 3L, ProcessStatus.SUCCESS, IcebergActions.EXPIRE_SNAPSHOTS, 3L, dummySummary);
+    descriptor.insertIcebergActionProcess(
+        identifier, 4L, ProcessStatus.SUCCESS, IcebergActions.CLEAN_ORPHAN, 4L, dummySummary);
+
+    // Insert PROFILING process: AUTO_CREATE_TAGS
+    descriptor.insertIcebergActionProcess(
+        identifier, 5L, ProcessStatus.SUCCESS, IcebergActions.AUTO_CREATE_TAGS, 5L, dummySummary);
+
+    AmoroTable<?> table = mock(IcebergTable.class);
+    TableIdentifier tableIdentifier =
+        TableIdentifier.of(
+            identifier.getCatalog(), identifier.getDatabase(), identifier.getTableName());
+    doReturn(tableIdentifier).when(table).id();
+
+    // Test OPTIMIZING category: should return only MAJOR and MINOR
+    Pair<List<OptimizingProcessInfo>, Integer> res =
+        descriptor.getOptimizingProcessesInfo(table, null, "OPTIMIZING", null, 10, 0, null, null);
+    Assert.assertEquals(2, (int) res.getRight());
+    Assert.assertEquals(2, res.getLeft().size());
+
+    // Test CLEANUP category: should return EXPIRE_SNAPSHOTS and CLEAN_ORPHAN
+    res = descriptor.getOptimizingProcessesInfo(table, null, "CLEANUP", null, 10, 0, null, null);
+    Assert.assertEquals(2, (int) res.getRight());
+    Assert.assertEquals(2, res.getLeft().size());
+
+    // Test PROFILING category: should return only AUTO_CREATE_TAGS
+    res = descriptor.getOptimizingProcessesInfo(table, null, "PROFILING", null, 10, 0, null, null);
+    Assert.assertEquals(1, (int) res.getRight());
+    Assert.assertEquals(1, res.getLeft().size());
+
+    // Test null category: should return empty results
+    res = descriptor.getOptimizingProcessesInfo(table, null, null, null, 10, 0, null, null);
+    Assert.assertEquals(0, (int) res.getRight());
+    Assert.assertEquals(0, res.getLeft().size());
   }
 
   @Override
@@ -294,6 +464,11 @@ public class TestIcebergServerTableDescriptor extends TestServerTableDescriptor 
   /** Test descriptor class, add insert table/optimizing process methods for test. */
   private static class TestMixedAndIcebergTableDescriptor extends MixedAndIcebergTableDescriptor {
 
+    public List<org.apache.amoro.table.descriptor.PartitionBaseInfo>
+        testCollectPartitionsFromFileScan(Table table) {
+      return collectPartitionsFromFileScan(table);
+    }
+
     public void insertTable(ServerTableIdentifier identifier) {
       doAs(TableMetaMapper.class, mapper -> mapper.insertTable(identifier));
     }
@@ -315,11 +490,14 @@ public class TestIcebergServerTableDescriptor extends TestServerTableDescriptor 
               mapper.insertProcess(
                   identifier.getId(),
                   processId,
+                  "",
                   status,
                   type.name(),
                   type.name(),
                   "AMORO",
+                  0,
                   planTime,
+                  new HashMap<>(),
                   summary.summaryAsMap(false)));
       doAs(
           OptimizingProcessMapper.class,
@@ -331,6 +509,30 @@ public class TestIcebergServerTableDescriptor extends TestServerTableDescriptor 
                   targetChangeSnapshotId,
                   fromSequence,
                   toSequence));
+    }
+
+    public void insertIcebergActionProcess(
+        ServerTableIdentifier identifier,
+        long processId,
+        ProcessStatus status,
+        Action action,
+        long planTime,
+        MetricsSummary summary) {
+      doAs(
+          TableProcessMapper.class,
+          mapper ->
+              mapper.insertProcess(
+                  identifier.getId(),
+                  processId,
+                  "",
+                  status,
+                  action.getName(),
+                  action.getName(),
+                  "AMORO",
+                  0,
+                  planTime,
+                  new HashMap<>(),
+                  summary.summaryAsMap(false)));
     }
   }
 }

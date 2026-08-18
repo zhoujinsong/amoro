@@ -18,6 +18,7 @@
 
 package org.apache.amoro.io.reader;
 
+import org.apache.amoro.data.ChangeAction;
 import org.apache.amoro.data.PrimaryKeyedFile;
 import org.apache.amoro.io.AuthenticatedFileIO;
 import org.apache.amoro.scan.KeyedTableScanTask;
@@ -38,12 +39,15 @@ import org.apache.iceberg.types.Type;
 import org.apache.iceberg.types.TypeUtil;
 import org.apache.iceberg.types.Types;
 import org.apache.iceberg.util.StructProjection;
+import org.jetbrains.annotations.NotNull;
 
+import java.nio.ByteBuffer;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.BiFunction;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
 
@@ -58,6 +62,13 @@ public abstract class AbstractMergeDataReader<T> extends AbstractKeyedDataReader
   private ChangeDataMap<T> changeDataMap;
   // Reuse change data cache only for self-optimizing task
   private final boolean reuseChangeDataCache;
+  private final boolean needChangeLogs;
+  private final List<ChangeLog<T>> changeLogs = Lists.newArrayList();
+  // When set, change logs are written via this consumer instead of being cached in memory
+  private Consumer<ChangeLog<T>> changeLogConsumer;
+  // When set, merged data from deleted records in readDeletedData is output via this handler
+  // instead of being forcePut back into changeDataMap, reducing memory pressure
+  private Consumer<T> deletedDataHandler;
   protected final Types.StructType struct;
   protected final Map<String, String> properties;
 
@@ -72,6 +83,7 @@ public abstract class AbstractMergeDataReader<T> extends AbstractKeyedDataReader
       boolean reuseContainer,
       StructLikeCollections structLikeCollections,
       boolean reuseChangeDataCache,
+      boolean needChangeLogs,
       Map<String, String> properties) {
     super(
         fileIO,
@@ -84,8 +96,34 @@ public abstract class AbstractMergeDataReader<T> extends AbstractKeyedDataReader
         reuseContainer,
         structLikeCollections);
     this.reuseChangeDataCache = reuseChangeDataCache;
+    this.needChangeLogs = needChangeLogs;
     this.struct = projectedSchema.asStruct();
     this.properties = properties;
+  }
+
+  /**
+   * Set a consumer to stream change logs as they are generated, instead of buffering them in
+   * memory. When set, {@link #readChangeLogs()} will return an empty list.
+   */
+  public void setChangeLogConsumer(Consumer<ChangeLog<T>> consumer) {
+    this.changeLogConsumer = consumer;
+  }
+
+  /**
+   * Set a handler to output merged data from position-deleted records in {@link #readDeletedData},
+   * instead of forcePut back into changeDataMap. When set, changeDataMap entries are removed
+   * immediately during readDeletedData, reducing memory pressure.
+   */
+  public void setDeletedDataHandler(Consumer<T> handler) {
+    this.deletedDataHandler = handler;
+  }
+
+  private void emitChangeLog(ChangeLog<T> changeLog) {
+    if (changeLogConsumer != null) {
+      changeLogConsumer.accept(changeLog);
+    } else {
+      changeLogs.add(changeLog);
+    }
   }
 
   @Override
@@ -102,7 +140,8 @@ public abstract class AbstractMergeDataReader<T> extends AbstractKeyedDataReader
             primaryKeySpec,
             structLikeCollections);
     Schema baseRequiredSchema = deleteFilter.requiredSchema();
-    CloseableIterable<T> baseRecords = readBaseData(keyedTableScanTask, baseRequiredSchema);
+    CloseableIterable<T> baseRecords =
+        readBaseData(keyedTableScanTask, baseRequiredSchema, deleteFilter);
     baseRecords = deleteFilter.filter(baseRecords);
     StructProjection changeProjectRow =
         StructProjection.create(baseRequiredSchema, primaryKeySpec.getPkSchema());
@@ -115,16 +154,38 @@ public abstract class AbstractMergeDataReader<T> extends AbstractKeyedDataReader
                 StructLike key = changeProjectRow.copyFor(asStructLike.apply(record));
                 T changeData = changeMap.remove(key);
                 if (changeData != null) {
-                  return mergeFunction().merge(record, changeData);
+                  T mergeData = mergeFunction().merge(record, changeData);
+                  if (needChangeLogs) {
+                    emitChangeLog(ChangeLog.of(record, ChangeAction.UPDATE_BEFORE));
+                    emitChangeLog(ChangeLog.of(mergeData, ChangeAction.UPDATE_AFTER));
+                  }
+                  return mergeData;
                 } else {
                   return record;
                 }
               });
+      return CloseableIterable.concat(
+              Lists.newArrayList(
+                  baseRecords,
+                  new CloseableIterable<T>() {
+                    @Override
+                    public @NotNull CloseableIterator<T> iterator() {
+                      if (needChangeLogs) {
+                        changeMap
+                            .values()
+                            .forEach(
+                                record -> emitChangeLog(ChangeLog.of(record, ChangeAction.INSERT)));
+                      }
+                      return CloseableIterator.withClose(changeMap.values().iterator());
+                    }
+
+                    @Override
+                    public void close() {}
+                  }))
+          .iterator();
+    } else {
+      return baseRecords.iterator();
     }
-    return CloseableIterable.concat(
-            Lists.newArrayList(
-                baseRecords, CloseableIterable.withNoopClose(changeMap.valuesIterable())))
-        .iterator();
   }
 
   @Override
@@ -140,7 +201,8 @@ public abstract class AbstractMergeDataReader<T> extends AbstractKeyedDataReader
             primaryKeySpec,
             structLikeCollections);
     Schema baseRequiredSchema = deleteFilter.requiredSchema();
-    CloseableIterable<T> baseRecords = readBaseData(keyedTableScanTask, baseRequiredSchema);
+    CloseableIterable<T> baseRecords =
+        readBaseData(keyedTableScanTask, baseRequiredSchema, deleteFilter);
     Predicate<T> deletedPredicate = deleteFilter.deletedPredicate();
     StructProjection changeProjectRow =
         StructProjection.create(baseRequiredSchema, primaryKeySpec.getPkSchema());
@@ -151,9 +213,24 @@ public abstract class AbstractMergeDataReader<T> extends AbstractKeyedDataReader
             record -> {
               StructLike key = changeProjectRow.copyFor(asStructLike.apply(record));
               if (!deletedPredicate.test(record)) {
-                T changeData = changeMap.get(key);
+                T changeData =
+                    deletedDataHandler != null ? changeMap.remove(key) : changeMap.get(key);
                 if (changeData != null) {
-                  changeMap.forcePut(key, mergeFunction().merge(record, changeData));
+                  T merged = mergeFunction().merge(record, changeData);
+                  if (deletedDataHandler != null) {
+                    // Already removed from map, output merged data directly
+                    deletedDataHandler.accept(merged);
+                    if (needChangeLogs) {
+                      emitChangeLog(ChangeLog.of(record, ChangeAction.UPDATE_BEFORE));
+                      emitChangeLog(ChangeLog.of(merged, ChangeAction.UPDATE_AFTER));
+                    }
+                  } else {
+                    // Fallback: forcePut back for readData to consume as INSERT
+                    changeMap.forcePut(key, merged);
+                    if (needChangeLogs) {
+                      emitChangeLog(ChangeLog.of(record, ChangeAction.DELETE));
+                    }
+                  }
                   return true;
                 }
                 return false;
@@ -162,6 +239,14 @@ public abstract class AbstractMergeDataReader<T> extends AbstractKeyedDataReader
               }
             });
     return deletedBaseRecords.iterator();
+  }
+
+  public Iterable<ChangeLog<T>> readChangeLogs() {
+    Preconditions.checkState(
+        needChangeLogs, "Reader does not have the change log reading feature enabled");
+    Preconditions.checkState(
+        reuseChangeDataCache && changeDataMap != null, "Change data has not been initialed");
+    return changeLogs;
   }
 
   private ChangeDataMap<T> constructChangeMap(
@@ -193,12 +278,17 @@ public abstract class AbstractMergeDataReader<T> extends AbstractKeyedDataReader
   }
 
   private CloseableIterable<T> readBaseData(
-      KeyedTableScanTask keyedTableScanTask, Schema requiredSchema) {
+      KeyedTableScanTask keyedTableScanTask,
+      Schema requiredSchema,
+      MixedDeleteFilter<T> mixedDeleteFilter) {
     CloseableIterable<T> baseRecords =
         CloseableIterable.concat(
             CloseableIterable.transform(
                 CloseableIterable.withNoopClose(keyedTableScanTask.baseTasks()),
-                fileScanTask -> readFile(fileScanTask, requiredSchema)));
+                fileScanTask -> {
+                  mixedDeleteFilter.setCurrentDataPath(fileScanTask.file().path().toString());
+                  return readFile(fileScanTask, requiredSchema);
+                }));
     Optional<NodeFilter<T>> baseNodeFilter = createNodeFilter(keyedTableScanTask, requiredSchema);
     if (baseNodeFilter.isPresent()) {
       baseRecords = baseNodeFilter.get().filter(baseRecords);
@@ -212,24 +302,41 @@ public abstract class AbstractMergeDataReader<T> extends AbstractKeyedDataReader
           PrimaryKeyedFile file1 = task1.file();
           PrimaryKeyedFile file2 = task2.file();
           if (file1.transactionId().equals(file2.transactionId())) {
-            Long offset1 =
-                Conversions.fromByteBuffer(
-                    Types.LongType.get(),
-                    file1.lowerBounds().get(MetadataColumns.FILE_OFFSET_FILED_ID));
-            Long offset2 =
-                Conversions.fromByteBuffer(
-                    Types.LongType.get(),
-                    file2.lowerBounds().get(MetadataColumns.FILE_OFFSET_FILED_ID));
+            Long offset1 = getFileOffset(file1);
+            Long offset2 = getFileOffset(file2);
             if (offset1 != null && offset2 != null) {
               return offset1.compareTo(offset2);
-            } else {
-              return 0;
             }
+            // Ensure comparator transitivity when bounds are missing:
+            // files with offset come before files without offset
+            if (offset1 != null) {
+              return -1;
+            }
+            if (offset2 != null) {
+              return 1;
+            }
+            return 0;
           } else {
             return file1.transactionId().compareTo(file2.transactionId());
           }
         });
     return changeTasks;
+  }
+
+  /**
+   * Extract the file offset from a file's lower bounds. Returns null if bounds are missing or the
+   * offset column is not present.
+   */
+  private Long getFileOffset(PrimaryKeyedFile file) {
+    Map<Integer, ByteBuffer> lowerBounds = file.lowerBounds();
+    if (lowerBounds == null) {
+      return null;
+    }
+    ByteBuffer buffer = lowerBounds.get(MetadataColumns.FILE_OFFSET_FILED_ID);
+    if (buffer == null) {
+      return null;
+    }
+    return Conversions.fromByteBuffer(Types.LongType.get(), buffer);
   }
 
   private Schema changeRequiredSchema() {
@@ -252,4 +359,26 @@ public abstract class AbstractMergeDataReader<T> extends AbstractKeyedDataReader
   protected abstract MergeFunction<T> mergeFunction();
 
   protected abstract Function<Schema, Function<T, StructLike>> toNonResueStructLikeFunction();
+
+  public static class ChangeLog<T> {
+    private final T changeData;
+    private final ChangeAction changeAction;
+
+    private ChangeLog(T changeData, ChangeAction changeAction) {
+      this.changeData = changeData;
+      this.changeAction = changeAction;
+    }
+
+    public static <T> ChangeLog<T> of(T changeData, ChangeAction changeAction) {
+      return new ChangeLog<>(changeData, changeAction);
+    }
+
+    public T getChangeData() {
+      return changeData;
+    }
+
+    public ChangeAction getChangeAction() {
+      return changeAction;
+    }
+  }
 }

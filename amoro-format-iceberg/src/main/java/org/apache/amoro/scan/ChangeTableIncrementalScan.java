@@ -22,6 +22,8 @@ import org.apache.iceberg.TableScan;
 import org.apache.iceberg.expressions.Expression;
 import org.apache.iceberg.util.StructLikeMap;
 
+import java.util.Collection;
+
 public interface ChangeTableIncrementalScan extends TableScan {
 
   /**
@@ -53,4 +55,10 @@ public interface ChangeTableIncrementalScan extends TableScan {
 
   @Override
   ChangeTableIncrementalScan filter(Expression filter);
+
+  @Override
+  ChangeTableIncrementalScan includeColumnStats();
+
+  @Override
+  ChangeTableIncrementalScan includeColumnStats(Collection<String> columns);
 }

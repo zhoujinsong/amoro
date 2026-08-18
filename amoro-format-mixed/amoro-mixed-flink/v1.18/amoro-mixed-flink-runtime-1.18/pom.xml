@@ -16,8 +16,7 @@
   ~ See the License for the specific language governing permissions and
   ~ limitations under the License.
   -->
-<project xmlns="http://maven.apache.org/POM/4.0.0"
-         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+<project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
          xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
     <modelVersion>4.0.0</modelVersion>
     <parent>
@@ -32,8 +31,8 @@
     <url>https://amoro.apache.org</url>
 
     <properties>
-        <flink.version>1.18</flink.version>
-        <kafka.version>3.0.1</kafka.version>
+        <flink.version>1.18.1</flink.version>
+        <flink-kafka.version>3.2.0-1.18</flink-kafka.version>
     </properties>
 
     <dependencies>
@@ -46,7 +45,7 @@
         <dependency>
             <groupId>org.apache.flink</groupId>
             <artifactId>flink-connector-kafka</artifactId>
-            <version>${kafka.version}-${flink.version}</version>
+            <version>${flink-kafka.version}</version>
             <exclusions>
                 <exclusion>
                     <groupId>com.github.luben</groupId>
@@ -76,11 +75,45 @@
                 <executions>
                     <execution>
                         <id>shade-amoro</id>
-                        <phase>package</phase>
                         <goals>
                             <goal>shade</goal>
                         </goals>
+                        <phase>package</phase>
                         <configuration>
+                            <filters>
+                                <filter combine.children="append">
+                                    <artifact>org.apache.flink:flink-connector-kafka</artifact>
+                                    <excludes>
+                                        <exclude>META-INF/services/org.apache.flink.table.factories.Factory</exclude>
+                                    </excludes>
+                                </filter>
+                                <filter combine.children="append">
+                                    <artifact>org.apache.iceberg:iceberg-flink-1.18</artifact>
+                                    <excludes>
+                                        <exclude>META-INF/services/org.apache.flink.table.factories.Factory</exclude>
+                                        <exclude>META-INF/services/org.apache.flink.table.factories.TableFactory</exclude>
+                                    </excludes>
+                                </filter>
+                                <filter>
+                                    <artifact>com.fasterxml.jackson.core:jackson-core</artifact>
+                                    <excludes>
+                                        <exclude>META-INF/versions/**</exclude>
+                                    </excludes>
+                                </filter>
+                                <filter combine.children="append">
+                                    <artifact>org.apache.flink:flink-connector-kafka</artifact>
+                                    <excludes>
+                                        <exclude>META-INF/services/org.apache.flink.table.factories.Factory</exclude>
+                                    </excludes>
+                                </filter>
+                                <filter combine.children="append">
+                                    <artifact>org.apache.iceberg:iceberg-flink-1.15</artifact>
+                                    <excludes>
+                                        <exclude>META-INF/services/org.apache.flink.table.factories.Factory</exclude>
+                                        <exclude>META-INF/services/org.apache.flink.table.factories.TableFactory</exclude>
+                                    </excludes>
+                                </filter>
+                            </filters>
                             <createDependencyReducedPom>false</createDependencyReducedPom>
                             <artifactSet>
                                 <includes combine.children="append">
@@ -106,7 +139,6 @@
                                     <include>com.github.luben:*</include>
                                 </includes>
                             </artifactSet>
-
                             <relocations>
                                 <relocation>
                                     <pattern>org.apache.iceberg</pattern>
@@ -123,15 +155,12 @@
 
                                 <relocation>
                                     <pattern>org.apache.commons</pattern>
-                                    <shadedPattern>org.apache.amoro.shade.org.apache.commons
-                                    </shadedPattern>
+                                    <shadedPattern>org.apache.amoro.shade.org.apache.commons</shadedPattern>
                                 </relocation>
-                                
                                 <relocation>
                                     <pattern>org.apache.avro</pattern>
                                     <shadedPattern>org.apache.amoro.shade.org.apache.avro</shadedPattern>
                                 </relocation>
-                                
                                 <relocation>
                                     <pattern>org.apache.orc</pattern>
                                     <shadedPattern>org.apache.amoro.shade.org.apache.orc</shadedPattern>
@@ -164,9 +193,7 @@
 
                                 <relocation>
                                     <pattern>com.github.benmanes.caffeine</pattern>
-                                    <shadedPattern>
-                                        org.apache.amoro.shade.com.github.benmanes.caffeine
-                                    </shadedPattern>
+                                    <shadedPattern>org.apache.amoro.shade.com.github.benmanes.caffeine</shadedPattern>
                                 </relocation>
 
                                 <relocation>
@@ -202,47 +229,27 @@
                                 <!-- flink-sql-connector-kafka  -->
                                 <relocation>
                                     <pattern>org.apache.flink.connector.kafka</pattern>
-                                    <shadedPattern>
-                                        org.apache.amoro.shade.org.apache.flink.connector.kafka
-                                    </shadedPattern>
+                                    <shadedPattern>org.apache.amoro.shade.org.apache.flink.connector.kafka</shadedPattern>
                                 </relocation>
                                 <relocation>
                                     <pattern>org.apache.flink.streaming.connectors.kafka</pattern>
-                                    <shadedPattern>
-                                        org.apache.amoro.shade.org.apache.flink.streaming.connectors.kafka
-                                    </shadedPattern>
+                                    <shadedPattern>org.apache.amoro.shade.org.apache.flink.streaming.connectors.kafka</shadedPattern>
                                 </relocation>
                                 <relocation>
-                                    <pattern>
-                                        org.apache.flink.streaming.util.serialization.JSONKeyValueDeserializationSchema
-                                    </pattern>
-                                    <shadedPattern>
-                                        org.apache.amoro.shade.org.apache.flink.streaming.util.serialization.JSONKeyValueDeserializationSchema
-                                    </shadedPattern>
+                                    <pattern>org.apache.flink.streaming.util.serialization.JSONKeyValueDeserializationSchema</pattern>
+                                    <shadedPattern>org.apache.amoro.shade.org.apache.flink.streaming.util.serialization.JSONKeyValueDeserializationSchema</shadedPattern>
                                 </relocation>
                                 <relocation>
-                                    <pattern>
-                                        org.apache.flink.streaming.util.serialization.KeyedDeserializationSchema
-                                    </pattern>
-                                    <shadedPattern>
-                                        org.apache.amoro.shade.org.apache.flink.streaming.util.serialization.KeyedDeserializationSchema
-                                    </shadedPattern>
+                                    <pattern>org.apache.flink.streaming.util.serialization.KeyedDeserializationSchema</pattern>
+                                    <shadedPattern>org.apache.amoro.shade.org.apache.flink.streaming.util.serialization.KeyedDeserializationSchema</shadedPattern>
                                 </relocation>
                                 <relocation>
-                                    <pattern>
-                                        org.apache.flink.streaming.util.serialization.KeyedSerializationSchema
-                                    </pattern>
-                                    <shadedPattern>
-                                        org.apache.amoro.shade.org.apache.flink.streaming.util.serialization.KeyedSerializationSchema
-                                    </shadedPattern>
+                                    <pattern>org.apache.flink.streaming.util.serialization.KeyedSerializationSchema</pattern>
+                                    <shadedPattern>org.apache.amoro.shade.org.apache.flink.streaming.util.serialization.KeyedSerializationSchema</shadedPattern>
                                 </relocation>
                                 <relocation>
-                                    <pattern>
-                                        org.apache.flink.streaming.util.serialization.TypeInformationKeyValueSerializationSchema
-                                    </pattern>
-                                    <shadedPattern>
-                                        org.apache.amoro.shade.org.apache.flink.streaming.util.serialization.TypeInformationKeyValueSerializationSchema
-                                    </shadedPattern>
+                                    <pattern>org.apache.flink.streaming.util.serialization.TypeInformationKeyValueSerializationSchema</pattern>
+                                    <shadedPattern>org.apache.amoro.shade.org.apache.flink.streaming.util.serialization.TypeInformationKeyValueSerializationSchema</shadedPattern>
                                 </relocation>
                             </relocations>
                         </configuration>

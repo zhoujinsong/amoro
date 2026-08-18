@@ -29,6 +29,7 @@ import org.apache.amoro.flink.read.hybrid.split.SnapshotSplit;
 import org.apache.amoro.flink.table.MixedFormatTableLoader;
 import org.apache.amoro.scan.ChangeTableIncrementalScan;
 import org.apache.amoro.table.KeyedTable;
+import org.apache.amoro.utils.MixedTableUtil;
 import org.apache.commons.collections.CollectionUtils;
 import org.apache.flink.annotation.Internal;
 import org.apache.iceberg.Snapshot;
@@ -83,7 +84,7 @@ public class ContinuousSplitPlannerImpl implements ContinuousSplitPlanner {
   protected ContinuousEnumerationResult discoverIncrementalSplits(
       MixedFormatEnumeratorOffset lastPosition, List<Expression> filters) {
     long fromChangeSnapshotId = lastPosition.changeSnapshotId();
-    Snapshot changeSnapshot = table.changeTable().currentSnapshot();
+    Snapshot changeSnapshot = MixedTableUtil.currentChangeLogSnapshot(table.asKeyedTable());
     if (changeSnapshot != null && changeSnapshot.snapshotId() != fromChangeSnapshotId) {
       long snapshotId = changeSnapshot.snapshotId();
       ChangeTableIncrementalScan changeTableScan =
@@ -107,7 +108,7 @@ public class ContinuousSplitPlannerImpl implements ContinuousSplitPlanner {
   }
 
   protected ContinuousEnumerationResult discoverInitialSplits(List<Expression> filters) {
-    Snapshot changeSnapshot = table.changeTable().currentSnapshot();
+    Snapshot changeSnapshot = MixedTableUtil.currentChangeLogSnapshot(table.asKeyedTable());
     // todo ShuffleSplitAssigner doesn't support MergeOnReadSplit right now,
     //  because it doesn't implement the dataTreeNode() method
     //  fix AMORO-1950 in the future.

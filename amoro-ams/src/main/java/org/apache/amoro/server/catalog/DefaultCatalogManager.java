@@ -40,6 +40,7 @@ import org.apache.amoro.shade.guava32.com.google.common.cache.CacheLoader;
 import org.apache.amoro.shade.guava32.com.google.common.cache.LoadingCache;
 import org.apache.amoro.shade.guava32.com.google.common.collect.Maps;
 import org.apache.amoro.table.TableIdentifier;
+import org.apache.amoro.utils.CatalogUtil;
 import org.jetbrains.annotations.NotNull;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -144,6 +145,11 @@ public class DefaultCatalogManager extends PersistentBase implements CatalogMana
     serverCatalogMap.put(catalog.name(), catalog);
   }
 
+  @VisibleForTesting
+  public void removeServerCatalog(String catalogName) {
+    serverCatalogMap.remove(catalogName);
+  }
+
   @Override
   public InternalCatalog getInternalCatalog(String catalogName) {
     ServerCatalog serverCatalog = getServerCatalog(catalogName);
@@ -223,12 +229,36 @@ public class DefaultCatalogManager extends PersistentBase implements CatalogMana
 
   @Override
   public void updateCatalog(CatalogMeta catalogMeta) {
-    ServerCatalog catalog = getServerCatalog(catalogMeta.getCatalogName());
-    validateCatalogUpdate(catalog.getMetadata(), catalogMeta);
+    String catalogName = catalogMeta.getCatalogName();
+    ServerCatalog catalog = serverCatalogMap.get(catalogName);
 
-    catalog.updateMetadata(catalogMeta);
-    metaCache.invalidate(catalogMeta.getCatalogName());
-    LOG.info("Update catalog metadata: {}", catalogMeta.getCatalogName());
+    if (catalog != null) {
+      validateCatalogUpdate(catalog.getMetadata(), catalogMeta);
+      catalog.updateMetadata(catalogMeta);
+    } else {
+      // Catalog failed to load during initialization — update DB directly
+      // and attempt to rebuild with the new metadata
+      CatalogMeta oldMeta =
+          getAs(CatalogMetaMapper.class, mapper -> mapper.getCatalog(catalogName));
+      if (oldMeta == null) {
+        throw new ObjectNotExistsException("Catalog " + catalogName);
+      }
+      validateCatalogUpdate(oldMeta, catalogMeta);
+      doAs(CatalogMetaMapper.class, mapper -> mapper.updateCatalog(catalogMeta));
+      try {
+        ServerCatalog rebuilt = CatalogBuilder.buildServerCatalog(catalogMeta, serverConfiguration);
+        serverCatalogMap.put(catalogName, rebuilt);
+        LOG.info("Catalog {} rebuilt successfully after metadata update", catalogName);
+      } catch (Exception e) {
+        LOG.warn(
+            "Catalog {} metadata updated in DB but failed to initialize: {}",
+            catalogName,
+            e.getMessage());
+      }
+    }
+
+    metaCache.invalidate(catalogName);
+    LOG.info("Updated catalog metadata: {}", catalogName);
   }
 
   @Override
@@ -238,7 +268,9 @@ public class DefaultCatalogManager extends PersistentBase implements CatalogMana
   }
 
   private void validateCatalogUpdate(CatalogMeta oldMeta, CatalogMeta newMeta) {
-    if (!oldMeta.getCatalogType().equals(newMeta.getCatalogType())) {
+    String oldType = CatalogUtil.normalizeMetastoreType(oldMeta.getCatalogType());
+    String newType = CatalogUtil.normalizeMetastoreType(newMeta.getCatalogType());
+    if (!oldType.equals(newType)) {
       throw new IllegalMetadataException("Cannot update catalog type");
     }
   }

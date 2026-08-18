@@ -73,6 +73,13 @@
   readOnly: true
   subPath: "metric-reporters.yaml"
 {{- end -}}
+{{- /* table-runtime-factories.yaml from config-map*/ -}}
+{{- if or .Values.plugin.metricReporters }}
+- name: conf
+  mountPath: {{ include "amoro.home" . }}/conf/plugins/table-runtime-factories.yaml
+  readOnly: true
+  subPath: "table-runtime-factories.yaml"
+{{- end -}}
 {{- /* flink install dir. if flink optimizer container enabled.
 flink distribution package will be installed to here*/ -}}
 {{- if .Values.optimizer.flink.enabled }}
@@ -84,6 +91,10 @@ spark distribution package will be installed to here*/ -}}
 {{- if .Values.optimizer.spark.enabled }}
 - name: spark-install
   mountPath: /opt/spark
+{{- end -}}
+{{- /* additional volume mounts from values */ -}}
+{{- with .Values.volumeMounts }}
+{{- tpl (toYaml .) $ | nindent 0 }}
 {{- end -}}
 {{- end -}}
 {{- /* define amoro.pod.container.mounts end */ -}}
@@ -105,6 +116,10 @@ spark distribution package will be installed to here*/ -}}
 {{- if .Values.optimizer.spark.enabled }}
 - name: spark-install
   emptyDir: {}
+{{- end -}}
+{{- /* additional volumes from values */ -}}
+{{- with .Values.volumes }}
+{{- tpl (toYaml .) $ | nindent 0 }}
 {{- end -}}
 {{- end -}}
 {{- /* define "amoro.pod.volumes" end */ -}}

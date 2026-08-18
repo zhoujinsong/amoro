@@ -24,5 +24,6 @@ public enum CatalogType {
   HADOOP,
   GLUE,
   CUSTOM,
-  GRAVITINO
+  GRAVITINO,
+  REST
 }

@@ -21,6 +21,10 @@ CURRENT_DIR="$( cd "$(dirname "$0")" ; pwd -P )"
 
 . $CURRENT_DIR/load-config.sh
 
+if [ -z "$OPTIMIZER_LOG_CONF_FILE" ]; then
+    export OPTIMIZER_LOG_CONF_FILE="${AMORO_CONF_DIR}/optimize/log4j2.xml"
+fi
+
 LIB_PATH=$AMORO_HOME/lib
 export CLASSPATH=$AMORO_CONF_DIR/optimize:$LIB_PATH/:$(find $LIB_PATH/ -type f -name "*.jar" | paste -sd':' -)
 if [ -z "$(find $LIB_PATH/ -type f -name "*.jar" | paste -sd':' -)" ]; then
@@ -50,7 +54,12 @@ JAVA_VERSION=$(java -version 2>&1 | head -1 | cut -d'"' -f2 | cut -d'.' -f1)
 # base jvm parameter
 BASE_JVM_OPTS="-server -XX:+UseG1GC -Xmx$2m \
 -Dlog4j.configurationFile=${OPTIMIZER_LOG_CONF_FILE} -Dlog.home=${OPTIMIZER_LOG_DIR} \
--XX:+ExitOnOutOfMemoryError -XX:MaxGCPauseMillis=200"
+-XX:+ExitOnOutOfMemoryError -XX:MaxGCPauseMillis=200 \
+-XX:G1HeapRegionSize=32m -XX:+UnlockExperimentalVMOptions -XX:G1NewSizePercent=30 -XX:G1MaxNewSizePercent=50 \
+-XX:ParallelGCThreads=4 -XX:ConcGCThreads=2 -XX:InitiatingHeapOccupancyPercent=50"
+
+# allow overriding via OPTIMIZER_EXTRA_JVM_OPTS env variable
+BASE_JVM_OPTS="$BASE_JVM_OPTS $OPTIMIZER_EXTRA_JVM_OPTS"
 
 # set jvm gc log parameter according jdk major version
 if [ "$JAVA_VERSION" -eq "8" ]; then
@@ -92,7 +101,7 @@ start() {
 }
 
 start-foreground() {
-  $CMDS
+  exec $CMDS
 }
 
 #0:pid bad and proc OK;   1:pid ok and proc bad;    2:pid bad

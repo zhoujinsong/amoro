@@ -92,7 +92,7 @@ for reference.
 The following guide describes how to import the Amoro project into IntelliJ IDEA and deploy it.
 
 ### Requirements
-+ Java Version: Java 8 or Java 11 is required.
++ Java Version: Java 11 is required.
 
 #### Required plugins
 1. Go to `Settings` → `Plugins` in IntelliJ IDEA.
@@ -126,7 +126,7 @@ The above text replacement command is applicable to macOS. In the Linux system, 
 
 4. Load dependencies
 
-   In the `Maven` tab,  click the `Reload All Maven Projects` botton, or right-click the imported Amoro project in the Project view and select `Maven`->`Reload project`.
+   In the `Maven` tab,  click the `Reload All Maven Projects` button, or right-click the imported Amoro project in the Project view and select `Maven`->`Reload project`.
 
 ### Start AMS
 1. Open the following file:
@@ -160,14 +160,14 @@ The above text replacement command is applicable to macOS. In the Linux system, 
 {base_dir}/amoro-optimizer/amoro-optimizer-standalone/src/main/java/org/apache/amoro/optimizer/standalone/StandaloneOptimizer.java
 `
 
-2. Click the `Run/Debug Configurations` botton in the top right corner of IntelliJ IDEA and select `Current File`.
+2. Click the `Run/Debug Configurations` button in the top right corner of IntelliJ IDEA and select `Current File`.
 3. Click `More Actions` on the right side and select `Run with Parameters...`.
 4. In `Build and run`, enter the following parameters in the `Program arguments:`:`-a thrift://127.0.0.1:1261 -p 1 -g local`
 
    The detailed description of the relevant parameters can be found in [Managing Optimizers](https://amoro.apache.org/docs/latest/managing-optimizers/).
 
 5. Click `Apply` and `Run` to start an optimizer.
-6. In the Amoro dashboard, click on `Optimizing` in the sidebar and choose `Optimizers`. If you see a newly created optimzier, the startup was successful.
+6. In the Amoro dashboard, click on `Optimizing` in the sidebar and choose `Optimizers`. If you see a newly created optimizer, the startup was successful.
 
 ### Quickstart
 To quickly explore Amoro's core features, such as self-optimizing, visit [Quickstart](https://amoro.apache.org/quick-start/).
@@ -181,7 +181,7 @@ Amoro uses [Spotless](https://github.com/diffplug/spotless/tree/main/plugin-mave
 [google-java-format](https://github.com/google/google-java-format) to format the Java code. For
 Scala, it uses Spotless with [scalafmt](https://scalameta.org/scalafmt/).
 
-You can format your code by executing the command `mvn spotless:apply` in the root directory of
+You can format your code by executing the command `dev/reformat` in the root directory of
 project.
 
 Or you can configure your IDEA to automatically format your code. Then you will need to install
@@ -204,6 +204,14 @@ After installing the plugin, format your code automatically by applying the foll
 6. Go to “Settings/Preferences” → “Tools” → “Actions on Save”.
 7. Under “Formatting Actions”, select “Optimize imports” and “Reformat file”.
 8. From the “All file types list” next to “Reformat code”, select Java and Scala.
+
+### Updating Configuration Documentation
+
+If you modify ConfigOptions, please regenerate the configuration documentation by running:
+
+```shell
+UPDATE=1 ./mvnw test -pl amoro-ams -am -Dtest=ConfigurationsTest
+```
 
 ### Copyright
 

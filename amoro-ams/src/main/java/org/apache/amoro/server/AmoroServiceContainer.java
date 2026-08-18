@@ -18,7 +18,10 @@
 
 package org.apache.amoro.server;
 
+import static org.apache.amoro.server.AmoroManagementConf.HA_USE_MASTER_SLAVE_MODE;
+
 import io.javalin.Javalin;
+import io.javalin.http.Context;
 import io.javalin.http.HttpCode;
 import io.javalin.http.staticfiles.Location;
 import org.apache.amoro.Constants;
@@ -26,28 +29,37 @@ import org.apache.amoro.OptimizerProperties;
 import org.apache.amoro.api.AmoroTableMetastore;
 import org.apache.amoro.api.OptimizingService;
 import org.apache.amoro.config.ConfigHelpers;
+import org.apache.amoro.config.ConfigurationException;
 import org.apache.amoro.config.Configurations;
 import org.apache.amoro.config.shade.utils.ConfigShadeUtils;
 import org.apache.amoro.exception.AmoroRuntimeException;
+import org.apache.amoro.process.ActionCoordinator;
+import org.apache.amoro.process.ExecuteEngine;
+import org.apache.amoro.process.ProcessFactory;
 import org.apache.amoro.server.catalog.CatalogManager;
 import org.apache.amoro.server.catalog.DefaultCatalogManager;
 import org.apache.amoro.server.dashboard.DashboardServer;
 import org.apache.amoro.server.dashboard.JavalinJsonMapper;
 import org.apache.amoro.server.dashboard.response.ErrorResponse;
 import org.apache.amoro.server.dashboard.utils.AmsUtil;
-import org.apache.amoro.server.dashboard.utils.CommonUtil;
+import org.apache.amoro.server.ha.HighAvailabilityContainer;
+import org.apache.amoro.server.ha.HighAvailabilityContainerFactory;
 import org.apache.amoro.server.maintenance.DefaultManualMaintenanceService;
 import org.apache.amoro.server.manager.EventsManager;
 import org.apache.amoro.server.manager.MetricManager;
 import org.apache.amoro.server.persistence.DataSourceFactory;
 import org.apache.amoro.server.persistence.HttpSessionHandlerFactory;
 import org.apache.amoro.server.persistence.SqlSessionFactoryProvider;
+import org.apache.amoro.server.process.ProcessService;
+import org.apache.amoro.server.process.ProcessService.ExecuteEngineManager;
+import org.apache.amoro.server.process.TableProcessFactoryManager;
 import org.apache.amoro.server.resource.ContainerMetadata;
 import org.apache.amoro.server.resource.Containers;
 import org.apache.amoro.server.resource.DefaultOptimizerManager;
 import org.apache.amoro.server.resource.OptimizerManager;
 import org.apache.amoro.server.scheduler.inline.InlineTableExecutors;
 import org.apache.amoro.server.table.DefaultTableManager;
+import org.apache.amoro.server.table.DefaultTableRuntimeFactory;
 import org.apache.amoro.server.table.DefaultTableService;
 import org.apache.amoro.server.table.PartitionManager;
 import org.apache.amoro.server.table.RuntimeHandlerChain;
@@ -73,7 +85,7 @@ import org.apache.amoro.shade.thrift.org.apache.thrift.transport.layered.TFramed
 import org.apache.amoro.utils.IcebergThreadPools;
 import org.apache.amoro.utils.JacksonUtil;
 import org.apache.commons.lang3.StringUtils;
-import org.apache.iceberg.SystemProperties;
+import org.apache.iceberg.SystemConfigs;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.yaml.snakeyaml.Yaml;
@@ -88,15 +100,18 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ThreadFactory;
+import java.util.function.Function;
 
 public class AmoroServiceContainer {
 
   public static final Logger LOG = LoggerFactory.getLogger(AmoroServiceContainer.class);
 
   public static final String SERVER_CONFIG_FILENAME = "config.yaml";
+  private static boolean IS_MASTER_SLAVE_MODE = false;
 
   private final HighAvailabilityContainer haContainer;
   private DataSource dataSource;
@@ -105,6 +120,7 @@ public class AmoroServiceContainer {
   private OptimizerManager optimizerManager;
   private TableService tableService;
   private DefaultOptimizingService optimizingService;
+  private ProcessService processService;
   private TerminalManager terminalManager;
   private Configurations serviceConfig;
   private TServer tableManagementServer;
@@ -112,10 +128,12 @@ public class AmoroServiceContainer {
   private DashboardServer dashboardServer;
   private Javalin httpServer;
   private AmsServiceMetrics amsServiceMetrics;
+  private HAState haState = HAState.INITIALIZING;
+  private AmsAssignService amsAssignService;
 
   public AmoroServiceContainer() throws Exception {
     initConfig();
-    haContainer = new HighAvailabilityContainer(serviceConfig);
+    haContainer = HighAvailabilityContainerFactory.create(serviceConfig);
   }
 
   public static void main(String[] args) {
@@ -130,22 +148,57 @@ public class AmoroServiceContainer {
                     LOG.info("AMS service has been shut down");
                   }));
       service.startRestServices();
-      while (true) {
-        try {
-          service.waitLeaderShip();
-          service.startOptimizingService();
-          service.waitFollowerShip();
-        } catch (Exception e) {
-          LOG.error("AMS start error", e);
-          System.exit(1);
-        } finally {
-          service.disposeOptimizingService();
+      if (IS_MASTER_SLAVE_MODE) {
+        // Even if one does not become the master, it cannot block the subsequent logic.
+        service.registAndElect();
+        // Regardless of whether tp becomes the master, the service needs to be activated.
+        service.startOptimizingService();
+      } else {
+        while (true) {
+          try {
+            // Used to block AMS instances that have not acquired leadership
+            service.waitLeaderShip();
+            service.transitionToLeader();
+            // Used to block AMS instances that have acquired leadership
+            service.waitFollowerShip();
+          } catch (ConfigurationException e) {
+            LOG.error("AMS will exit...", e);
+            System.exit(1);
+          } catch (Exception e) {
+            LOG.error("AMS start error", e);
+          } finally {
+            service.transitionToFollower();
+          }
         }
       }
     } catch (Throwable t) {
-      LOG.error("AMS encountered an unknown exception, will exist", t);
+      LOG.error("AMS encountered an unknown exception, will exit...", t);
       System.exit(1);
     }
+  }
+
+  public void registAndElect() throws Exception {
+    haContainer.registerAndElect();
+  }
+
+  public enum HAState {
+    INITIALIZING(0),
+    FOLLOWER(1),
+    LEADER(2);
+
+    private int code;
+
+    HAState(int code) {
+      this.code = code;
+    }
+
+    public int getCode() {
+      return code;
+    }
+  }
+
+  public HAState getHaState() {
+    return haState;
   }
 
   public void waitLeaderShip() throws Exception {
@@ -158,10 +211,6 @@ public class AmoroServiceContainer {
 
   public void startRestServices() throws Exception {
     EventsManager.getInstance();
-    // Initialize the metric whitelist filter before any metric class is constructed,
-    // so that MetricManager and the per-table metric classes pick up the configured
-    // profile. See: docs/软件设计/2026-05-29-AMS指标体系精简/.
-    org.apache.amoro.server.metrics.MetricFilterConfig.init(serviceConfig);
     MetricManager.init(serviceConfig);
     MetricManager.getInstance();
 
@@ -175,25 +224,78 @@ public class AmoroServiceContainer {
     registerAmsServiceMetric();
   }
 
-  public void startOptimizingService() throws Exception {
-    tableService = new DefaultTableService(serviceConfig, catalogManager);
+  public void transitionToLeader() throws Exception {
+    if (haState == HAState.LEADER) {
+      return;
+    }
+    startOptimizingService();
+    haState = HAState.LEADER;
+  }
 
+  public void transitionToFollower() {
+    if (haState == HAState.FOLLOWER) {
+      return;
+    }
+    haState = HAState.FOLLOWER;
+    disposeOptimizingService();
+  }
+
+  public void startOptimizingService() throws Exception {
+
+    // Load process factories and build action coordinators from default table runtime factory.
+    TableProcessFactoryManager tableProcessFactoryManager = new TableProcessFactoryManager();
+    tableProcessFactoryManager.initialize();
+    List<ProcessFactory> processFactories = tableProcessFactoryManager.installedPlugins();
+    ExecuteEngineManager executeEngineManager = new ExecuteEngineManager();
+    executeEngineManager.initialize();
+    List<ExecuteEngine> executeEngines = executeEngineManager.installedPlugins();
+    processFactories.forEach(c -> c.availableExecuteEngines(executeEngines));
+
+    DefaultTableRuntimeFactory defaultRuntimeFactory = new DefaultTableRuntimeFactory();
+    defaultRuntimeFactory.initialize(processFactories);
+
+    BucketAssignStore bucketAssignStore = null;
+    if (IS_MASTER_SLAVE_MODE && haContainer != null) {
+      bucketAssignStore = BucketAssignStoreFactory.create(haContainer, serviceConfig);
+    }
+
+    // In master-slave mode, create AmsAssignService for bucket assignment (shares BucketAssignStore
+    // with DefaultTableService).
+    if (IS_MASTER_SLAVE_MODE && haContainer != null && bucketAssignStore != null) {
+      try {
+        amsAssignService = new AmsAssignService(haContainer, serviceConfig, bucketAssignStore);
+        amsAssignService.start();
+        LOG.info("AmsAssignService started for master-slave mode");
+      } catch (UnsupportedOperationException e) {
+        LOG.info("Skip AmsAssignService: {}", e.getMessage());
+      } catch (Exception e) {
+        LOG.error("Failed to start AmsAssignService", e);
+      }
+    }
+
+    List<ActionCoordinator> actionCoordinators = defaultRuntimeFactory.supportedCoordinators();
+
+    tableService =
+        new DefaultTableService(
+            serviceConfig, catalogManager, defaultRuntimeFactory, haContainer, bucketAssignStore);
+    processService = new ProcessService(tableService, actionCoordinators, executeEngineManager);
     optimizingService =
-        new DefaultOptimizingService(serviceConfig, catalogManager, optimizerManager, tableService);
+        new DefaultOptimizingService(
+            serviceConfig,
+            catalogManager,
+            optimizerManager,
+            tableService,
+            bucketAssignStore,
+            haContainer);
 
     LOG.info("Setting up AMS table executors...");
     InlineTableExecutors.getInstance().setup(tableService, serviceConfig);
     addHandlerChain(optimizingService.getTableRuntimeHandler());
-    addHandlerChain(InlineTableExecutors.getInstance().getDataExpiringExecutor());
-    addHandlerChain(InlineTableExecutors.getInstance().getSnapshotsExpiringExecutor());
-    addHandlerChain(InlineTableExecutors.getInstance().getOrphanFilesCleaningExecutor());
-    addHandlerChain(InlineTableExecutors.getInstance().getDanglingDeleteFilesCleaningExecutor());
+    addHandlerChain(processService.getTableHandlerChain());
     addHandlerChain(InlineTableExecutors.getInstance().getOptimizingCommitExecutor());
-    addHandlerChain(InlineTableExecutors.getInstance().getOptimizingExpiringExecutor());
+    addHandlerChain(InlineTableExecutors.getInstance().getProcessDataExpiringExecutor());
     addHandlerChain(InlineTableExecutors.getInstance().getBlockerExpiringExecutor());
-    addHandlerChain(InlineTableExecutors.getInstance().getHiveCommitSyncExecutor());
     addHandlerChain(InlineTableExecutors.getInstance().getTableRefreshingExecutor());
-    addHandlerChain(InlineTableExecutors.getInstance().getTagsAutoCreatingExecutor());
     tableService.initialize();
     LOG.info("AMS table service have been initialized");
     tableManager.setTableService(tableService);
@@ -214,17 +316,19 @@ public class AmoroServiceContainer {
   }
 
   public void disposeOptimizingService() {
-    // 先清理 maintenanceService，避免在 dispose 过程中有请求操作已销毁的 optimizingService
-    if (dashboardServer != null) {
-      dashboardServer.getMaintenanceController().setMaintenanceService(null);
-    }
-    if (tableManagementServer != null && tableManagementServer.isServing()) {
-      LOG.info("Stopping table management server...");
+    if (tableManagementServer != null) {
+      LOG.info(
+          "Stopping table management server[serving:{}] ...", tableManagementServer.isServing());
       tableManagementServer.stop();
     }
-    if (optimizingServiceServer != null && optimizingServiceServer.isServing()) {
-      LOG.info("Stopping optimizing server...");
+    if (optimizingServiceServer != null) {
+      LOG.info("Stopping optimizing server[serving:{}] ...", optimizingServiceServer.isServing());
       optimizingServiceServer.stop();
+    }
+    if (amsAssignService != null) {
+      LOG.info("Stopping AmsAssignService...");
+      amsAssignService.stop();
+      amsAssignService = null;
     }
     if (tableService != null) {
       LOG.info("Stopping table service...");
@@ -235,6 +339,10 @@ public class AmoroServiceContainer {
       LOG.info("Stopping optimizing service...");
       optimizingService.dispose();
       optimizingService = null;
+    }
+    if (processService != null) {
+      LOG.info("Stopping process server...");
+      processService.dispose();
     }
   }
 
@@ -270,6 +378,11 @@ public class AmoroServiceContainer {
   private void initConfig() throws Exception {
     LOG.info("initializing configurations...");
     new ConfigurationHelper().init();
+    IS_MASTER_SLAVE_MODE = serviceConfig.getBoolean(HA_USE_MASTER_SLAVE_MODE);
+  }
+
+  public Configurations getServiceConfig() {
+    return serviceConfig;
   }
 
   private void startThriftService() {
@@ -287,8 +400,13 @@ public class AmoroServiceContainer {
   private void initHttpService() {
     dashboardServer =
         new DashboardServer(
-            serviceConfig, catalogManager, tableManager, optimizerManager, terminalManager);
-    RestCatalogService restCatalogService = new RestCatalogService(catalogManager, tableManager);
+            serviceConfig, catalogManager, tableManager, optimizerManager, terminalManager, this);
+    RestExtensionManager restExtensionManager = new RestExtensionManager();
+    restExtensionManager.initialize();
+    List<RestExtension> restExtensions =
+        restExtensionManager.loadExtensions(serviceConfig, catalogManager, tableManager);
+    Function<Context, Optional<RestExtension>> handleExceptionByExtension =
+        ctx -> restExtensions.stream().filter(ext -> ext.needHandleException(ctx)).findFirst();
 
     httpServer =
         Javalin.create(
@@ -306,23 +424,18 @@ public class AmoroServiceContainer {
     httpServer.routes(
         () -> {
           dashboardServer.endpoints().addEndpoints();
-          restCatalogService.endpoints().addEndpoints();
-        });
-
-    httpServer.before(
-        ctx -> {
-          String token = ctx.queryParam("token");
-          if (StringUtils.isNotEmpty(token)) {
-            CommonUtil.checkSinglePageToken(ctx);
-          } else {
-            dashboardServer.preHandleRequest(ctx);
+          for (RestExtension restExtension : restExtensions) {
+            restExtension.endpoints().addEndpoints();
           }
         });
+
+    httpServer.before(dashboardServer::preHandleRequest);
     httpServer.exception(
         Exception.class,
         (e, ctx) -> {
-          if (restCatalogService.needHandleException(ctx)) {
-            restCatalogService.handleException(e, ctx);
+          Optional<RestExtension> extension = handleExceptionByExtension.apply(ctx);
+          if (extension.isPresent()) {
+            extension.get().handleException(e, ctx);
           } else {
             dashboardServer.handleException(e, ctx);
           }
@@ -331,7 +444,8 @@ public class AmoroServiceContainer {
     httpServer.error(
         HttpCode.NOT_FOUND.getStatus(),
         ctx -> {
-          if (!restCatalogService.needHandleException(ctx)) {
+          Optional<RestExtension> extension = handleExceptionByExtension.apply(ctx);
+          if (!extension.isPresent()) {
             ctx.json(new ErrorResponse(HttpCode.NOT_FOUND, "page not found!", ""));
           }
         });
@@ -339,7 +453,8 @@ public class AmoroServiceContainer {
     httpServer.error(
         HttpCode.INTERNAL_SERVER_ERROR.getStatus(),
         ctx -> {
-          if (!restCatalogService.needHandleException(ctx)) {
+          Optional<RestExtension> extension = handleExceptionByExtension.apply(ctx);
+          if (!extension.isPresent()) {
             ctx.json(new ErrorResponse(HttpCode.INTERNAL_SERVER_ERROR, "internal error!", ""));
           }
         });
@@ -363,7 +478,8 @@ public class AmoroServiceContainer {
   }
 
   private void registerAmsServiceMetric() {
-    amsServiceMetrics = new AmsServiceMetrics(MetricManager.getInstance().getGlobalRegistry());
+    amsServiceMetrics =
+        new AmsServiceMetrics(MetricManager.getInstance().getGlobalRegistry(), this);
     amsServiceMetrics.register();
   }
 
@@ -472,7 +588,7 @@ public class AmoroServiceContainer {
     public void init() throws Exception {
       Map<String, Object> envConfig = initEnvConfig();
       initServiceConfig(envConfig);
-      setIcebergSystemProperties();
+      initIcebergThreadPools();
       initContainerConfig();
     }
 
@@ -509,14 +625,17 @@ public class AmoroServiceContainer {
       return ConfigHelpers.convertConfigurationKeys(prefix, System.getenv());
     }
 
-    /** Override the value of {@link SystemProperties}. */
-    private void setIcebergSystemProperties() {
+    /**
+     * Configures Iceberg's global worker pool and initializes self-optimizing Iceberg I/O pools.
+     */
+    private void initIcebergThreadPools() {
       int workerThreadPoolSize =
           Math.max(
               Runtime.getRuntime().availableProcessors() / 2,
               serviceConfig.getInteger(AmoroManagementConf.TABLE_MANIFEST_IO_THREAD_COUNT));
       System.setProperty(
-          SystemProperties.WORKER_THREAD_POOL_SIZE_PROP, String.valueOf(workerThreadPoolSize));
+          SystemConfigs.WORKER_THREAD_POOL_SIZE.propertyKey(),
+          String.valueOf(workerThreadPoolSize));
       int planningThreadPoolSize =
           Math.max(
               Runtime.getRuntime().availableProcessors() / 2,
@@ -552,6 +671,12 @@ public class AmoroServiceContainer {
           containerProperties.putIfAbsent(
               OptimizerProperties.AMS_OPTIMIZER_URI,
               AmsUtil.getAMSThriftAddress(serviceConfig, Constants.THRIFT_OPTIMIZING_SERVICE_NAME));
+          // When master-slave mode is enabled, automatically inject the flag into container
+          // properties to ensure the -msm argument is correctly passed when starting optimizers.
+          if (serviceConfig.getBoolean(AmoroManagementConf.HA_USE_MASTER_SLAVE_MODE)) {
+            containerProperties.putIfAbsent(
+                OptimizerProperties.OPTIMIZER_MASTER_SLAVE_MODE_ENABLED, "true");
+          }
           // put addition system properties
           container.setProperties(containerProperties);
           containerList.add(container);

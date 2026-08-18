@@ -21,6 +21,10 @@ package org.apache.amoro.table;
 import static org.apache.iceberg.TableProperties.DEFAULT_NAME_MAPPING;
 import static org.apache.iceberg.TableProperties.FORMAT_VERSION;
 
+import org.apache.amoro.properties.CatalogMetaProperties;
+import org.apache.amoro.properties.HiveTableProperties;
+import org.apache.amoro.shade.guava32.com.google.common.collect.Sets;
+
 import java.util.HashSet;
 import java.util.Set;
 
@@ -71,6 +75,14 @@ public class TableProperties {
   public static final String ENABLE_SELF_OPTIMIZING = "self-optimizing.enabled";
 
   public static final boolean ENABLE_SELF_OPTIMIZING_DEFAULT = true;
+
+  public static final String TABLE_SUMMARY_ENABLED = "table-summary.enabled";
+
+  public static final boolean TABLE_SUMMARY_ENABLED_DEFAULT = false;
+
+  public static final String SELF_OPTIMIZING_ALLOW_PARTIAL_COMMIT =
+      "self-optimizing.allow-partial-commit";
+  public static final boolean SELF_OPTIMIZING_ALLOW_PARTIAL_COMMIT_DEFAULT = false;
 
   public static final String SELF_OPTIMIZING_GROUP = "self-optimizing.group";
   public static final String SELF_OPTIMIZING_GROUP_DEFAULT = "default";
@@ -125,6 +137,19 @@ public class TableProperties {
       "self-optimizing.min-plan-interval";
   public static final long SELF_OPTIMIZING_MIN_PLAN_INTERVAL_DEFAULT = 60000;
 
+  /** metadata-based evaluation related properties */
+  public static final String SELF_OPTIMIZING_EVALUATION_FALLBACK_INTERVAL =
+      "self-optimizing.evaluation.fallback-interval"; // fallback evaluation interval in
+  // milliseconds
+
+  public static final int SELF_OPTIMIZING_EVALUATION_FALLBACK_INTERVAL_DEFAULT =
+      -1; // metadata-based evaluation not in effect
+
+  public static final String SELF_OPTIMIZING_EVALUATION_FILE_SIZE_MSE_TOLERANCE =
+      "self-optimizing.evaluation.file-size.mse-tolerance"; // Mean Squared Error (MSE) tolerance
+  // for file size evaluation
+  public static final long SELF_OPTIMIZING_EVALUATION_FILE_SIZE_MSE_TOLERANCE_DEFAULT = 0;
+
   /** table clean related properties */
   public static final String ENABLE_TABLE_EXPIRE = "table-expire.enabled";
 
@@ -138,6 +163,41 @@ public class TableProperties {
 
   public static final String SNAPSHOT_MIN_COUNT = "snapshot.keep.min-count";
   public static final int SNAPSHOT_MIN_COUNT_DEFAULT = 1;
+
+  public static final String SELF_OPTIMIZING_REFRESH_TABLE_ADAPTIVE_MAX_INTERVAL_MS =
+      "self-optimizing.refresh-table.adaptive.max-interval-ms";
+  public static final long SELF_OPTIMIZING_REFRESH_TABLE_ADAPTIVE_MAX_INTERVAL_MS_DEFAULT =
+      0; // disabled
+  public static final String SELF_OPTIMIZING_REFRESH_TABLE_ADAPTIVE_INCREASE_STEP_MS =
+      "self-optimizing.refresh-table.adaptive.increase-step-ms";
+  public static final long SELF_OPTIMIZING_REFRESH_TABLE_ADAPTIVE_INCREASE_STEP_MS_DEFAULT =
+      30000; // 30s
+
+  public static final String SELF_OPTIMIZING_REWRITE_USE_PARQUET_ROW_GROUP_MERGE_ENABLED =
+      "self-optimizing.rewrite.use-parquet-row-group-merge.enabled";
+  public static final boolean SELF_OPTIMIZING_REWRITE_USE_PARQUET_ROW_GROUP_MERGE_ENABLED_DEFAULT =
+      false;
+
+  public static final String
+      SELF_OPTIMIZING_REWRITE_USE_PARQUET_ROW_GROUP_MERGE_MIN_AVG_ROW_GROUP_SIZE_BYTES =
+          "self-optimizing.rewrite.use-parquet-row-group-merge.min-avg-row-group-size-bytes";
+  public static final long
+      SELF_OPTIMIZING_REWRITE_USE_PARQUET_ROW_GROUP_MERGE_MIN_AVG_ROW_GROUP_SIZE_DEFAULT =
+          8388608; // 8 MB
+
+  /**
+   * The retention period for snapshots created by Flink checkpoints. Snapshots older than this
+   * duration may be cleaned up. Avoid keeping the last flink checkpoint snapshot for too long, as
+   * it may reference old data files.
+   *
+   * <p>Format: A string representing the duration, e.g., "7d" for 7 days, "12h" for 12 hours.
+   *
+   * <p>Default: "7d" (7 days)
+   */
+  public static final String SNAPSHOT_FLINK_CHECKPOINT_RETENTION =
+      "snapshot.keep.flink.checkpoint-retention";
+
+  public static final String SNAPSHOT_FLINK_CHECKPOINT_RETENTION_DEFAULT = "7d"; // 7 Days
 
   public static final String ENABLE_ORPHAN_CLEAN = "clean-orphan-file.enabled";
   public static final boolean ENABLE_ORPHAN_CLEAN_DEFAULT = false;
@@ -315,6 +375,8 @@ public class TableProperties {
   public static final String MERGE_FUNCTION_AGGREGATION = "aggregation";
   public static final String MERGE_FUNCTION_DEFAULT = MERGE_FUNCTION_REPLACE;
 
+  public static final String MIXED_FORMAT_CHANGE_LOG_BRANCH = "mixed-format.change.log-branch";
+
   /** Protected properties which should not be read by user. */
   public static final Set<String> READ_PROTECTED_PROPERTIES = new HashSet<>();
 
@@ -340,4 +402,23 @@ public class TableProperties {
     WRITE_PROTECTED_PROPERTIES.add(WATERMARK_BASE_STORE);
     WRITE_PROTECTED_PROPERTIES.add("flink.max-continuous-empty-commits");
   }
+
+  public static final HashSet<String> DEFAULT_NON_PERSISTED_TABLE_PROPERTIES =
+      Sets.newHashSet(
+          CatalogMetaProperties.OPTIMIZE_PROPERTIES_PREFIX,
+          CatalogMetaProperties.DEPRECATED_OPTIMIZE_PROPERTIES_PREFIX,
+          CatalogMetaProperties.TABLE_EXPIRE_PREFIX,
+          CatalogMetaProperties.ORPHAN_CLEAN_PREFIX,
+          CatalogMetaProperties.DANGLING_DELETE_FILES_CLEAN_PREFIX,
+          CatalogMetaProperties.DATA_EXPIRATION_PREFIX,
+          CatalogMetaProperties.TABLE_TRASH_PREFIX,
+          CatalogMetaProperties.AUTO_CREATE_TAG_PREFIX,
+          // mixed format reading config keys
+          TableProperties.SPLIT_OPEN_FILE_COST,
+          // mixed format writing config keys
+          TableProperties.UPSERT_ENABLED,
+          // mixed-hive config keys
+          HiveTableProperties.AUTO_SYNC_HIVE_SCHEMA_CHANGE,
+          HiveTableProperties.AUTO_SYNC_HIVE_DATA_WRITE,
+          HiveTableProperties.HIVE_CONSISTENT_WRITE_ENABLED);
 }

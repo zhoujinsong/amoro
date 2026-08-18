@@ -87,7 +87,7 @@ public class SparkContextUtil {
           sparkCatalogPrefix = "spark.sql.catalog.spark_catalog";
           catalogClassName = MIXED_FORMAT_SESSION_CATALOG;
         }
-        sparkConf.put(sparkCatalogPrefix + ".url", uri);
+        sparkConf.put(sparkCatalogPrefix + ".ams.uri", uri);
       } else if ("unified".equalsIgnoreCase(connector)) {
         catalogClassName = UNIFIED_CATALOG;
         String type =

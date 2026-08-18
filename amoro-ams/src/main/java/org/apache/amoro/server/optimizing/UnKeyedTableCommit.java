@@ -22,6 +22,7 @@ import static org.apache.amoro.hive.op.UpdateHiveFiles.DELETE_UNTRACKED_HIVE_FIL
 import static org.apache.amoro.hive.op.UpdateHiveFiles.SYNC_DATA_TO_HIVE;
 
 import org.apache.amoro.api.CommitMetaProducer;
+import org.apache.amoro.data.DataFileType;
 import org.apache.amoro.data.FileNameRules;
 import org.apache.amoro.exception.OptimizingCommitException;
 import org.apache.amoro.hive.HMSClientPool;
@@ -31,10 +32,11 @@ import org.apache.amoro.hive.utils.HiveTableUtil;
 import org.apache.amoro.hive.utils.TableTypeUtil;
 import org.apache.amoro.iceberg.Constants;
 import org.apache.amoro.op.SnapshotSummary;
-import org.apache.amoro.optimizing.OptimizingInputProperties;
 import org.apache.amoro.optimizing.RewriteFilesOutput;
 import org.apache.amoro.optimizing.RewriteStageTask;
+import org.apache.amoro.optimizing.TaskProperties;
 import org.apache.amoro.properties.HiveTableProperties;
+import org.apache.amoro.server.optimizing.TaskRuntime.Status;
 import org.apache.amoro.server.utils.IcebergTableUtil;
 import org.apache.amoro.shade.guava32.com.google.common.collect.Sets;
 import org.apache.amoro.table.MixedTable;
@@ -42,6 +44,7 @@ import org.apache.amoro.table.UnkeyedTable;
 import org.apache.amoro.utils.ContentFiles;
 import org.apache.amoro.utils.IcebergThreadPools;
 import org.apache.amoro.utils.MixedTableUtil;
+import org.apache.amoro.utils.PropertyUtil;
 import org.apache.amoro.utils.TableFileUtil;
 import org.apache.amoro.utils.TablePropertyUtil;
 import org.apache.commons.collections.CollectionUtils;
@@ -86,6 +89,25 @@ public class UnKeyedTableCommit {
     this.tasks = tasks;
   }
 
+  private Set<ContentFile<?>> getExcludedDeleteFiles(
+      List<TaskRuntime<RewriteStageTask>> successTasks) {
+    Set<ContentFile<?>> excludedDeleteFiles = new HashSet<>();
+    tasks.stream()
+        .filter(task -> !successTasks.contains(task))
+        .map(TaskRuntime::getTaskDescriptor)
+        .filter(task -> task.getInput().rewrittenDeleteFiles() != null)
+        .forEach(
+            task ->
+                excludedDeleteFiles.addAll(
+                    Arrays.stream(task.getInput().rewrittenDeleteFiles())
+                        .collect(Collectors.toSet())));
+    return excludedDeleteFiles;
+  }
+
+  private boolean needRemove(Set<ContentFile<?>> excludedDeleteFiles, ContentFile<?> deleteFile) {
+    return !excludedDeleteFiles.contains(deleteFile);
+  }
+
   protected List<DataFile> moveFile2HiveIfNeed() {
     if (!needMoveFile2Hive()) {
       return null;
@@ -107,7 +129,14 @@ public class UnKeyedTableCommit {
       }
 
       List<DataFile> targetFiles =
-          Arrays.stream(output.getDataFiles()).collect(Collectors.toList());
+          Arrays.stream(output.getDataFiles())
+              .filter(
+                  file -> {
+                    DataFileType fileType =
+                        FileNameRules.parseFileTypeInPath(file.path().toString());
+                    return fileType == null || !fileType.equals(DataFileType.CHANGE_FILE);
+                  })
+              .collect(Collectors.toList());
 
       long maxTransactionId =
           targetFiles.stream()
@@ -186,16 +215,26 @@ public class UnKeyedTableCommit {
   }
 
   public void commit() throws OptimizingCommitException {
+    List<TaskRuntime<RewriteStageTask>> successTasks =
+        tasks.stream()
+            .filter(task -> task.getStatus() == Status.SUCCESS)
+            .collect(Collectors.toList());
+    if (successTasks.isEmpty()) {
+      LOG.info("No tasks to commit for table {}", table.id());
+      return;
+    }
+
     long startTime = System.currentTimeMillis();
     LOG.info("Starting to commit table {} with {} tasks.", table.id(), tasks.size());
 
+    Set<ContentFile<?>> excludedDeleteFiles = getExcludedDeleteFiles(successTasks);
     List<DataFile> hiveNewDataFiles = moveFile2HiveIfNeed();
     // collect files
     Set<DataFile> addedDataFiles = Sets.newHashSet();
     Set<DataFile> removedDataFiles = Sets.newHashSet();
     Set<DeleteFile> addedDeleteFiles = Sets.newHashSet();
     Set<DeleteFile> removedDeleteFiles = Sets.newHashSet();
-    tasks.stream()
+    successTasks.stream()
         .map(TaskRuntime::getTaskDescriptor)
         .forEach(
             task -> {
@@ -213,6 +252,7 @@ public class UnKeyedTableCommit {
               if (task.getInput().rewrittenDeleteFiles() != null) {
                 removedDeleteFiles.addAll(
                     Arrays.stream(task.getInput().rewrittenDeleteFiles())
+                        .filter(deleteFile -> needRemove(excludedDeleteFiles, deleteFile))
                         .map(ContentFiles::asDeleteFile)
                         .collect(Collectors.toSet()));
               }
@@ -297,8 +337,13 @@ public class UnKeyedTableCommit {
   }
 
   protected boolean needMoveFile2Hive() {
-    return OptimizingInputProperties.parse(tasks.stream().findAny().get().getProperties())
-        .getMoveFile2HiveLocation();
+    return PropertyUtil.propertyAsBoolean(
+        tasks.stream()
+            .findAny()
+            .orElseThrow(() -> new RuntimeException("The tasks is empty"))
+            .getProperties(),
+        TaskProperties.MOVE_FILE_TO_HIVE_LOCATION,
+        false);
   }
 
   protected void correctHiveData(Set<DataFile> addedDataFiles, Set<DeleteFile> addedDeleteFiles)

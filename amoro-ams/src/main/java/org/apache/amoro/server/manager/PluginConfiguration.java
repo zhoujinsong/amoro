@@ -25,6 +25,7 @@ import org.apache.amoro.shade.jackson2.com.fasterxml.jackson.databind.JsonNode;
 import org.apache.amoro.utils.JacksonUtil;
 
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.Map;
 
 /** Configuration of a plugin. */
@@ -32,14 +33,18 @@ public class PluginConfiguration {
   private static final String NAME = "name";
   private static final String ENABLED = "enabled";
   private static final String PROPERTIES = "properties";
+  private static final String PRIORITY = "priority";
   private final String name;
   private final boolean enabled;
+  private final int priority;
   private final Map<String, String> properties;
 
-  public PluginConfiguration(String name, boolean enabled, Map<String, String> properties) {
+  public PluginConfiguration(
+      String name, boolean enabled, int priority, Map<String, String> properties) {
     this.name = name;
     this.enabled = enabled;
     this.properties = properties;
+    this.priority = priority;
   }
 
   public static PluginConfiguration fromJSONObject(JsonNode configOptions) {
@@ -48,26 +53,44 @@ public class PluginConfiguration {
     String name = nameNode.textValue();
 
     boolean enabled = JacksonUtil.getBoolean(configOptions, ENABLED, true);
+    Integer priority = JacksonUtil.getInteger(configOptions, PRIORITY);
+    if (priority == null) {
+      priority = 0;
+    }
     Map<String, String> props =
         JacksonUtil.getMap(configOptions, PROPERTIES, new TypeReference<Map<String, String>>() {});
     if (props == null) {
       props = ImmutableMap.of();
     }
-    return new PluginConfiguration(name, enabled, props);
+    return new PluginConfiguration(name, enabled, priority, props);
   }
 
-  /** @return Plugin name. */
+  public static PluginConfiguration emptyConfig(String name) {
+    return new PluginConfiguration(name, true, -1, new HashMap<>());
+  }
+
+  /**
+   * @return Plugin name.
+   */
   public String getName() {
     return name;
   }
 
-  /** @return True if plugin will be installed. */
+  /**
+   * @return True if plugin will be installed.
+   */
   public boolean isEnabled() {
     return enabled;
   }
 
-  /** @return Plugin installation properties. */
+  /**
+   * @return Plugin installation properties.
+   */
   public Map<String, String> getProperties() {
     return Collections.unmodifiableMap(properties);
+  }
+
+  public int getPriority() {
+    return priority;
   }
 }

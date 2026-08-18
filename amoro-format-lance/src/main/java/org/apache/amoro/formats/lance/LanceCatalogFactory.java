@@ -31,6 +31,7 @@ import org.lance.namespace.LanceNamespace;
 import org.lance.namespace.hive3.Hive3Namespace;
 import org.lance.namespace.hive3.Hive3NamespaceConfig;
 
+import java.util.HashMap;
 import java.util.Map;
 
 public class LanceCatalogFactory implements FormatCatalogFactory {
@@ -215,6 +216,10 @@ public class LanceCatalogFactory implements FormatCatalogFactory {
   @Override
   public Map<String, String> convertCatalogProperties(
       String catalogName, String metastoreType, Map<String, String> unifiedCatalogProperties) {
-    return unifiedCatalogProperties;
+    if (unifiedCatalogProperties == null) {
+      return null;
+    }
+
+    return new HashMap<>(unifiedCatalogProperties);
   }
 }

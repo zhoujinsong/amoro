@@ -52,7 +52,6 @@ import org.apache.iceberg.util.PropertyUtil;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
@@ -68,6 +67,8 @@ public abstract class AbstractRewriteFilesExecutor
 
   protected final RewriteFilesInput input;
 
+  protected final Map<String, String> properties;
+
   protected MixedTable table;
 
   protected OptimizingDataReader dataReader;
@@ -76,12 +77,16 @@ public abstract class AbstractRewriteFilesExecutor
 
   protected StructLikeCollections structLikeCollections;
 
+  protected final List<DataFile> outputDataFiles = Lists.newArrayList();
+  protected final List<DeleteFile> outputDeleteFiles = Lists.newArrayList();
+
   public AbstractRewriteFilesExecutor(
-      RewriteFilesInput input, MixedTable table, StructLikeCollections structLikeCollections) {
+      RewriteFilesInput input, MixedTable table, Map<String, String> properties) {
     this.input = input;
     this.table = table;
     this.io = table.io();
-    this.structLikeCollections = structLikeCollections;
+    this.properties = properties;
+    this.structLikeCollections = TaskProperties.getStructLikeCollections(properties);
     dataReader = dataReader();
   }
 
@@ -95,26 +100,29 @@ public abstract class AbstractRewriteFilesExecutor
   public RewriteFilesOutput execute() {
     LOG.info("Start processing table optimize task: {}", input);
 
-    List<DataFile> dataFiles = new ArrayList<>();
-    List<DeleteFile> deleteFiles = new ArrayList<>();
-
     long startTime = System.currentTimeMillis();
+    doExecute();
+    long duration = System.currentTimeMillis() - startTime;
+
+    Map<String, String> summary = resolverSummary(outputDataFiles, outputDeleteFiles, duration);
+    return new RewriteFilesOutput(
+        outputDataFiles.toArray(new DataFile[0]),
+        outputDeleteFiles.toArray(new DeleteFile[0]),
+        summary);
+  }
+
+  protected void doExecute() {
     try {
       if (!ArrayUtils.isEmpty(input.rePosDeletedDataFiles())) {
-        deleteFiles = io.doAs(this::equalityToPosition);
+        outputDeleteFiles.addAll(io.doAs(this::equalityToPosition));
       }
 
       if (!ArrayUtils.isEmpty(input.rewrittenDataFiles())) {
-        dataFiles = io.doAs(this::rewriterDataFiles);
+        outputDataFiles.addAll(io.doAs(this::rewriterDataFiles));
       }
     } finally {
       dataReader.close();
     }
-    long duration = System.currentTimeMillis() - startTime;
-
-    Map<String, String> summary = resolverSummary(dataFiles, deleteFiles, duration);
-    return new RewriteFilesOutput(
-        dataFiles.toArray(new DataFile[0]), deleteFiles.toArray(new DeleteFile[0]), summary);
   }
 
   private List<DeleteFile> equalityToPosition() throws Exception {
@@ -142,7 +150,7 @@ public abstract class AbstractRewriteFilesExecutor
     return posDeleteWriter.result().deleteFiles();
   }
 
-  private List<DataFile> rewriterDataFiles() throws Exception {
+  protected List<DataFile> rewriterDataFiles() throws Exception {
     List<DataFile> result = Lists.newArrayList();
     TaskWriter<Record> writer = dataWriter();
 

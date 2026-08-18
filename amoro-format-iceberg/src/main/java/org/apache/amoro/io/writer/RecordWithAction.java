@@ -111,7 +111,6 @@ public class RecordWithAction implements Record {
 
   @Override
   public String toString() {
-    String sb = "RecordWithAction{" + "record=" + record + ", action=" + action + '}';
-    return sb;
+    return "RecordWithAction{" + "record=" + record + ", action=" + action + '}';
   }
 }

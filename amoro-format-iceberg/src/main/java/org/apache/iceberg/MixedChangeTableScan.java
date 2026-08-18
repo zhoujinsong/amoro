@@ -21,11 +21,15 @@ package org.apache.iceberg;
 import org.apache.amoro.data.DefaultKeyedFile;
 import org.apache.amoro.scan.BasicMixedFileScanTask;
 import org.apache.amoro.scan.ChangeTableIncrementalScan;
+import org.apache.amoro.shade.guava32.com.google.common.collect.Sets;
 import org.apache.amoro.table.ChangeTable;
 import org.apache.amoro.utils.TablePropertyUtil;
 import org.apache.iceberg.expressions.Expression;
 import org.apache.iceberg.io.CloseableIterable;
 import org.apache.iceberg.util.StructLikeMap;
+
+import java.util.Collection;
+import java.util.Set;
 
 /**
  * Table scan for {@link ChangeTable}, support filter files with data sequence number and return
@@ -59,7 +63,19 @@ public class MixedChangeTableScan extends DataTableScan implements ChangeTableIn
   @Override
   protected MixedChangeTableScan newRefinedScan(
       Table table, Schema schema, TableScanContext context) {
-    MixedChangeTableScan scan = new MixedChangeTableScan(table, schema, context);
+    // Always ensure _file_offset stats are kept, as they are required for sorting change files
+    // during merge-on-read optimization. Without this, stats may be stripped by default.
+    Set<Integer> statsColumns = context.columnsToKeepStats();
+    if (statsColumns == null) {
+      statsColumns = Sets.newHashSet();
+    } else {
+      statsColumns = Sets.newHashSet(statsColumns);
+    }
+    statsColumns.add(org.apache.amoro.table.MetadataColumns.FILE_OFFSET_FILED_ID);
+    TableScanContext newContext =
+        context.shouldReturnColumnStats(true).columnsToKeepStats(statsColumns);
+
+    MixedChangeTableScan scan = new MixedChangeTableScan(table, schema, newContext);
     scan.fromPartitionSequence = this.fromPartitionSequence;
     scan.toSequence = this.toSequence;
     return scan;
@@ -89,6 +105,16 @@ public class MixedChangeTableScan extends DataTableScan implements ChangeTableIn
   @Override
   public ChangeTableIncrementalScan useRef(String ref) {
     return (ChangeTableIncrementalScan) super.useRef(ref);
+  }
+
+  @Override
+  public ChangeTableIncrementalScan includeColumnStats() {
+    return (ChangeTableIncrementalScan) super.includeColumnStats();
+  }
+
+  @Override
+  public ChangeTableIncrementalScan includeColumnStats(Collection<String> columns) {
+    return (ChangeTableIncrementalScan) super.includeColumnStats(columns);
   }
 
   @Override

@@ -46,8 +46,10 @@ public class MetricsCollector extends Collector {
   private final boolean skipZeroCounters;
   private final boolean skipZeroGauges;
 
+  private final MetricFilter metricFilter;
+
   public MetricsCollector(MetricSet metrics) {
-    this(metrics, false, false);
+    this(metrics, MetricFilter.ACCEPT_ALL, false, false);
   }
 
   /**
@@ -56,7 +58,7 @@ public class MetricsCollector extends Collector {
    *     dropped from the {@code /metrics} response.
    */
   public MetricsCollector(MetricSet metrics, boolean skipZeroCounters) {
-    this(metrics, skipZeroCounters, false);
+    this(metrics, MetricFilter.ACCEPT_ALL, skipZeroCounters, false);
   }
 
   /**
@@ -66,8 +68,13 @@ public class MetricsCollector extends Collector {
    * @param skipZeroGauges when {@code true}, Gauge samples whose current value equals 0 are dropped
    *     from the {@code /metrics} response.
    */
-  public MetricsCollector(MetricSet metrics, boolean skipZeroCounters, boolean skipZeroGauges) {
+  public MetricsCollector(
+      MetricSet metrics,
+      MetricFilter metricFilter,
+      boolean skipZeroCounters,
+      boolean skipZeroGauges) {
     this.metrics = metrics;
+    this.metricFilter = metricFilter;
     this.skipZeroCounters = skipZeroCounters;
     this.skipZeroGauges = skipZeroGauges;
   }
@@ -100,8 +107,14 @@ public class MetricsCollector extends Collector {
     boolean valid = nameIsValid && labelIsValid;
     if (!valid) {
       LOGGER.warn("Metric {} is not a valid prometheus metric.", define);
+      return false;
     }
-    return valid;
+
+    if (!metricFilter.matches(define.getName())) {
+      return false;
+    }
+
+    return true;
   }
 
   private MetricFamilySamples createFamilySample(

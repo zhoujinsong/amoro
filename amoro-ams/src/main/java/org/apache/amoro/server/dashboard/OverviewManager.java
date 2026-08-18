@@ -18,6 +18,7 @@
 
 package org.apache.amoro.server.dashboard;
 
+import org.apache.amoro.ServerTableIdentifier;
 import org.apache.amoro.api.CatalogMeta;
 import org.apache.amoro.config.Configurations;
 import org.apache.amoro.optimizing.MetricsSummary;
@@ -36,13 +37,14 @@ import org.apache.amoro.server.persistence.mapper.CatalogMetaMapper;
 import org.apache.amoro.server.persistence.mapper.OptimizerMapper;
 import org.apache.amoro.server.persistence.mapper.TableMetaMapper;
 import org.apache.amoro.server.persistence.mapper.TableProcessMapper;
+import org.apache.amoro.server.persistence.mapper.TableRuntimeMapper;
 import org.apache.amoro.server.resource.OptimizerInstance;
 import org.apache.amoro.shade.guava32.com.google.common.annotations.VisibleForTesting;
 import org.apache.amoro.shade.guava32.com.google.common.collect.ImmutableList;
 import org.apache.amoro.shade.guava32.com.google.common.collect.Lists;
 import org.apache.amoro.shade.guava32.com.google.common.collect.Maps;
-import org.apache.amoro.shade.guava32.com.google.common.collect.Sets;
 import org.apache.amoro.shade.guava32.com.google.common.util.concurrent.ThreadFactoryBuilder;
+import org.apache.amoro.table.TableSummary;
 import org.apache.amoro.utils.JacksonUtil;
 import org.apache.commons.lang3.StringUtils;
 import org.slf4j.Logger;
@@ -66,6 +68,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 
 public class OverviewManager extends PersistentBase {
@@ -176,14 +179,21 @@ public class OverviewManager extends PersistentBase {
     Map<String, Long> optimizingStatusMap = Maps.newHashMap();
     Map<String, OverviewTopTableItem> topTableItemMap = Maps.newHashMap();
     List<TableRuntimeMeta> allMetas =
-        getAs(TableMetaMapper.class, TableMetaMapper::selectTableRuntimeMetas);
+        getAs(TableRuntimeMapper.class, TableRuntimeMapper::selectAllRuntimes);
+    Map<Long, ServerTableIdentifier> identifierMap =
+        getAs(TableMetaMapper.class, TableMetaMapper::selectAllTableIdentifiers).stream()
+            .collect(Collectors.toMap(ServerTableIdentifier::getId, Function.identity()));
 
     Map<String, Set<String>> catalogGroupSet = Maps.newHashMap();
     for (TableRuntimeMeta meta : allMetas) {
-      String catalogName = meta.getCatalogName();
+      ServerTableIdentifier identifier = identifierMap.get(meta.getTableId());
+      if (identifier == null) {
+        continue;
+      }
+      String catalogName = identifier.getCatalog();
       catalogSummaryMap.putIfAbsent(catalogName, new CatalogSummary());
       CatalogSummary catalogSummary = catalogSummaryMap.get(catalogName);
-      Optional<OverviewTopTableItem> optItem = toTopTableItem(meta);
+      Optional<OverviewTopTableItem> optItem = toTopTableItem(meta, identifier);
       optItem.ifPresent(
           tableItem -> {
             topTableItemMap.put(tableItem.getTableName(), tableItem);
@@ -191,10 +201,8 @@ public class OverviewManager extends PersistentBase {
             catalogSummary.setTableTotalSize(
                 catalogSummary.getTableTotalSize() + tableItem.getTableSize());
           });
-      String optimizerGroup = meta.getOptimizerGroup();
-      catalogGroupSet.putIfAbsent(catalogName, Sets.newHashSet());
-      catalogGroupSet.get(catalogName).add(optimizerGroup);
-      String status = statusToMetricString(meta.getTableStatus());
+      OptimizingStatus optimizingStatus = OptimizingStatus.ofCode(meta.getStatusCode());
+      String status = statusToMetricString(optimizingStatus);
       if (StringUtils.isNotEmpty(status)) {
         optimizingStatusMap.putIfAbsent(status, 0L);
         optimizingStatusMap.computeIfPresent(status, (k, v) -> v + 1);
@@ -303,15 +311,17 @@ public class OverviewManager extends PersistentBase {
         optimizingOutputDataSize);
   }
 
-  private Optional<OverviewTopTableItem> toTopTableItem(TableRuntimeMeta meta) {
+  private Optional<OverviewTopTableItem> toTopTableItem(
+      TableRuntimeMeta meta, ServerTableIdentifier identifier) {
     if (meta == null) {
       return Optional.empty();
     }
-    OverviewTopTableItem tableItem = new OverviewTopTableItem(fullTableName(meta));
+    OverviewTopTableItem tableItem = new OverviewTopTableItem(fullTableName(identifier));
     if (meta.getTableSummary() != null) {
-      tableItem.setTableSize(meta.getTableSummary().getTotalFileSize());
-      tableItem.setFileCount(meta.getTableSummary().getTotalFileCount());
-      tableItem.setHealthScore(meta.getTableSummary().getHealthScore());
+      TableSummary tableSummary = meta.getTableSummary();
+      tableItem.setTableSize(tableSummary.getTotalFileSize());
+      tableItem.setFileCount(tableSummary.getTotalFileCount());
+      tableItem.setHealthScore(tableSummary.getHealthScore());
     }
     tableItem.setAverageFileSize(
         tableItem.getFileCount() == 0 ? 0 : tableItem.getTableSize() / tableItem.getFileCount());
@@ -378,12 +388,13 @@ public class OverviewManager extends PersistentBase {
     }
   }
 
-  private String fullTableName(TableRuntimeMeta meta) {
-    return meta.getCatalogName()
+  private String fullTableName(ServerTableIdentifier identifier) {
+    return identifier
+        .getCatalog()
         .concat(".")
-        .concat(meta.getDbName())
+        .concat(identifier.getDatabase())
         .concat(".")
-        .concat(meta.getTableName());
+        .concat(identifier.getTableName());
   }
 
   private static LocalDateTime currentHour(long currentTimestamp) {

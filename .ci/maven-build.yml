@@ -1,0 +1,27 @@
+version: 2.0
+
+on:
+  push:
+    branches:
+      - master
+      - tencent-master
+  mr:
+    target-branches:
+      - master
+      - tencent-master
+
+
+stages:
+  - name: Maven Build
+    jobs:
+      linux:
+        runs-on:
+          pool-name: docker
+          container:
+            image: mirrors.tencent.com/ci/tlinux_ci:latest
+        steps:
+          - checkout: self
+          - name: "Maven Build"
+            run: |
+              #!/bin/bash
+              mvn clean package -DskipTests

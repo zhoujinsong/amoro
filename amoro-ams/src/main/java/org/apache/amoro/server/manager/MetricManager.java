@@ -20,9 +20,9 @@ package org.apache.amoro.server.manager;
 
 import org.apache.amoro.config.Configurations;
 import org.apache.amoro.metrics.MetricRegisterListener;
+import org.apache.amoro.metrics.MetricRegistry;
 import org.apache.amoro.metrics.MetricReporter;
 import org.apache.amoro.server.AmoroManagementConf;
-import org.apache.amoro.server.metrics.MetricRegistry;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -67,7 +67,9 @@ public class MetricManager extends AbstractPluginManager<MetricReporter> {
     serviceConfig = config;
   }
 
-  /** @return Get the singleton object. */
+  /**
+   * @return Get the singleton object.
+   */
   public static MetricManager getInstance() {
     if (INSTANCE == null) {
       synchronized (MetricManager.class) {
@@ -145,7 +147,7 @@ public class MetricManager extends AbstractPluginManager<MetricReporter> {
       }
       Map<String, String> merged = new HashMap<>(original);
       merged.put(PROP_SKIP_ZERO_COUNTERS, Boolean.toString(globalSkipZero));
-      result.add(new PluginConfiguration(cfg.getName(), cfg.isEnabled(), merged));
+      result.add(new PluginConfiguration(cfg.getName(), cfg.isEnabled(), 1, merged));
       LOG.info(
           "Reporter '{}' inherits global metric.prometheus.skip-zero-counters={}",
           cfg.getName(),
@@ -176,7 +178,7 @@ public class MetricManager extends AbstractPluginManager<MetricReporter> {
       }
       Map<String, String> merged = new HashMap<>(original);
       merged.put(PROP_SKIP_ZERO_GAUGES, Boolean.toString(globalSkipZero));
-      result.add(new PluginConfiguration(cfg.getName(), cfg.isEnabled(), merged));
+      result.add(new PluginConfiguration(cfg.getName(), cfg.isEnabled(), 1, merged));
       LOG.info(
           "Reporter '{}' inherits global metric.prometheus.skip-zero-gauges={}",
           cfg.getName(),

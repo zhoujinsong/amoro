@@ -174,11 +174,10 @@ public class ScanContext implements Serializable {
   protected final List<Expression> filters;
   protected final long limit;
   protected final boolean includeColumnStats;
+  protected final Collection<String> includeStatsForColumns;
   protected final Integer planParallelism;
   protected final int maxPlanningSnapshotCount;
   protected final int maxAllowedPlanningFailures;
-
-  protected final Collection<String> includeStatsForColumns;
   protected final String watermarkColumn;
   protected final TimeUnit watermarkColumnTimeUnit;
 
@@ -227,7 +226,6 @@ public class ScanContext implements Serializable {
     this.splitOpenFileCost = splitOpenFileCost;
     this.isStreaming = isStreaming;
     this.monitorInterval = monitorInterval;
-
     this.nameMapping = nameMapping;
     this.schema = schema;
     this.filters = filters;

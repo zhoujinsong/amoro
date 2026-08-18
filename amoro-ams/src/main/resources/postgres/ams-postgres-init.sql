@@ -38,12 +38,14 @@ CREATE TABLE database_metadata
 (
     catalog_name varchar(64) NOT NULL,
     db_name varchar(128) NOT NULL,
+    properties text,
     table_count integer NOT NULL DEFAULT 0,
     PRIMARY KEY (catalog_name, db_name)
 );
 COMMENT ON TABLE database_metadata IS 'Database metadata';
 COMMENT ON COLUMN database_metadata.catalog_name IS 'Catalog name';
 COMMENT ON COLUMN database_metadata.db_name IS 'Database name';
+COMMENT ON COLUMN database_metadata.properties IS 'Database properties';
 COMMENT ON COLUMN database_metadata.table_count IS 'Number of tables in the database';
 
 CREATE TABLE optimizer
@@ -169,79 +171,82 @@ COMMENT ON COLUMN table_metadata.krb_conf IS 'Kerberos conf when auth method is 
 COMMENT ON COLUMN table_metadata.krb_principal IS 'Kerberos principal when auth method is KERBEROS';
 COMMENT ON COLUMN table_metadata.current_schema_id IS 'Current schema ID';
 
-CREATE TABLE table_runtime
-(
-    table_id BIGINT NOT NULL,
-    catalog_name VARCHAR(64) NOT NULL,
-    db_name VARCHAR(128) NOT NULL,
-    table_name VARCHAR(256) NOT NULL,
-    current_snapshot_id BIGINT NOT NULL DEFAULT -1,
-    current_change_snapshotId BIGINT,
-    last_optimized_snapshotId BIGINT NOT NULL DEFAULT -1,
-    last_optimized_change_snapshotId BIGINT NOT NULL DEFAULT -1,
-    last_major_optimizing_time TIMESTAMP,
-    last_minor_optimizing_time TIMESTAMP,
-    last_full_optimizing_time TIMESTAMP,
-    optimizing_status_code INT DEFAULT 700,
-    optimizing_status_start_time TIMESTAMP(3) DEFAULT CURRENT_TIMESTAMP(3),
-    optimizing_process_id BIGINT NOT NULL,
-    optimizer_group VARCHAR(64) NOT NULL,
-    table_config TEXT,
-    optimizing_config TEXT,
-    pending_input TEXT,
-    table_summary TEXT,
-    PRIMARY KEY (table_id),
-    UNIQUE (catalog_name, db_name, table_name)
+
+create table if not exists table_runtime (
+    table_id            bigint primary key,
+    group_name          varchar(64) not null,
+    status_code         int not null default 700,
+    status_code_update_time timestamptz not null default now(),
+    table_config        text,
+    table_summary       text,
+    bucket_id           varchar(4)
 );
-COMMENT ON TABLE table_runtime IS 'Optimize running information of each table';
-COMMENT ON COLUMN table_runtime.table_id IS 'Table ID';
-COMMENT ON COLUMN table_runtime.catalog_name IS 'Catalog name';
-COMMENT ON COLUMN table_runtime.db_name IS 'Database name';
-COMMENT ON COLUMN table_runtime.table_name IS 'Table name';
-COMMENT ON COLUMN table_runtime.current_snapshot_id IS 'Base table current snapshot ID';
-COMMENT ON COLUMN table_runtime.current_change_snapshotId IS 'Change table current snapshot ID';
-COMMENT ON COLUMN table_runtime.last_optimized_snapshotId IS 'Last optimized snapshot ID';
-COMMENT ON COLUMN table_runtime.last_optimized_change_snapshotId IS 'Last optimized change snapshot ID';
-COMMENT ON COLUMN table_runtime.last_major_optimizing_time IS 'Latest Major Optimize time for all partitions';
-COMMENT ON COLUMN table_runtime.last_minor_optimizing_time IS 'Latest Minor Optimize time for all partitions';
-COMMENT ON COLUMN table_runtime.last_full_optimizing_time IS 'Latest Full Optimize time for all partitions';
-COMMENT ON COLUMN table_runtime.optimizing_status_code IS 'Table optimize status code: 100(FULL_OPTIMIZING), 200(MAJOR_OPTIMIZING), 300(MINOR_OPTIMIZING), 400(COMMITTING), 500(PLANING), 600(PENDING), 700(IDLE)';
-COMMENT ON COLUMN table_runtime.optimizing_status_start_time IS 'Table optimize status start time';
-COMMENT ON COLUMN table_runtime.optimizing_process_id IS 'Optimizing procedure UUID';
-COMMENT ON COLUMN table_runtime.optimizer_group IS 'Optimizer group';
-COMMENT ON COLUMN table_runtime.table_config IS 'Table-specific configuration';
-COMMENT ON COLUMN table_runtime.optimizing_config IS 'Optimizing configuration';
-COMMENT ON COLUMN table_runtime.pending_input IS 'Pending input data';
-COMMENT ON COLUMN table_runtime.table_summary IS 'Table summary data';
-CREATE INDEX idx_optimizer_status_and_time ON table_runtime(optimizing_status_code, optimizing_status_start_time DESC);
+
+create index if not exists idx_status_and_time
+    on table_runtime (status_code, status_code_update_time desc);
+
+comment on table  table_runtime is 'Table running information of each table';
+comment on column table_runtime.status_code is 'Table runtime status code.';
+comment on column table_runtime.status_code_update_time is 'Table runtime status code update time';
+comment on column table_runtime.table_config is 'table configuration cached from table.properties';
+comment on column table_runtime.table_summary is 'table summary for ams';
+comment on column table_runtime.bucket_id is 'Bucket number to which the record table belongs';
+
+create table if not exists table_runtime_state (
+    state_id      bigserial primary key,
+    table_id      bigint not null,
+    state_key     varchar(256) not null,
+    state_value   text,
+    state_version bigint not null default 0,
+    create_time   timestamptz not null default now(),
+    update_time   timestamptz not null default now()
+);
+
+create unique index if not exists uniq_table_state_key
+    on table_runtime_state (table_id, state_key);
+
+comment on table  table_runtime_state is 'State of Table Runtimes';
+comment on column table_runtime_state.state_id is 'Primary key';
+comment on column table_runtime_state.table_id is 'Table identifier id';
+comment on column table_runtime_state.state_key is 'Table Runtime state key';
+comment on column table_runtime_state.state_value is 'Table Runtime state value, string type';
+comment on column table_runtime_state.state_version is 'Table runtime state version, auto inc when update';
+comment on column table_runtime_state.create_time is 'create time';
+comment on column table_runtime_state.update_time is 'update time';
 
 CREATE TABLE table_process (
-    process_id      bigserial PRIMARY KEY,
-    table_id        bigint NOT NULL,
-    status          varchar(64) NOT NULL,
-    process_type    varchar(64) NOT NULL,
-    process_stage   varchar(64) NOT NULL,
-    execution_engine varchar(64) NOT NULL,
-    create_time     timestamptz NOT NULL DEFAULT now(),
-    finish_time     timestamptz,
-    fail_message    text CHECK (length(fail_message) <= 4096),
-    summary         text,
+    process_id                      bigserial PRIMARY KEY,
+    table_id                        bigint NOT NULL,
+    external_process_identifier     varchar(256) DEFAULT NULL,
+    status                          varchar(64) NOT NULL,
+    process_type                    varchar(64) NOT NULL,
+    process_stage                   varchar(64) NOT NULL,
+    execution_engine                varchar(64) NOT NULL,
+    retry_number                    int NOT NULL,
+    create_time                     timestamptz NOT NULL DEFAULT now(),
+    finish_time                     timestamptz,
+    fail_message                    text CHECK (length(fail_message) <= 4096),
+    process_parameters              text,
+    summary                         text,
     CONSTRAINT table_process_unique UNIQUE (process_id)
 );
 
 CREATE INDEX table_process_table_idx ON table_process (table_id, create_time);
 
 COMMENT ON TABLE  table_process IS 'History of optimizing after each commit';
-COMMENT ON COLUMN table_process.process_id      IS 'table process id';
-COMMENT ON COLUMN table_process.table_id        IS 'table id';
-COMMENT ON COLUMN table_process.status          IS 'Table optimizing status';
-COMMENT ON COLUMN table_process.process_type    IS 'Process action type';
-COMMENT ON COLUMN table_process.process_stage   IS 'Process current stage';
-COMMENT ON COLUMN table_process.execution_engine IS 'Execution engine';
-COMMENT ON COLUMN table_process.create_time     IS 'First plan time';
-COMMENT ON COLUMN table_process.finish_time     IS 'finish time or failed time';
-COMMENT ON COLUMN table_process.fail_message    IS 'Error message after task failed';
-COMMENT ON COLUMN table_process.summary         IS 'Max change transaction id of these tasks';
+COMMENT ON COLUMN table_process.process_id                  IS 'table process id';
+COMMENT ON COLUMN table_process.table_id                    IS 'table id';
+COMMENT ON COLUMN table_process.external_process_identifier IS 'Table optimizing external processidentifier';
+COMMENT ON COLUMN table_process.status                      IS 'Table optimizing status';
+COMMENT ON COLUMN table_process.process_type                IS 'Process action type';
+COMMENT ON COLUMN table_process.process_stage               IS 'Process current stage';
+COMMENT ON COLUMN table_process.execution_engine            IS 'Execution engine';
+COMMENT ON COLUMN table_process.retry_number                IS 'Retry times';
+COMMENT ON COLUMN table_process.create_time                 IS 'First plan time';
+COMMENT ON COLUMN table_process.finish_time                 IS 'finish time or failed time';
+COMMENT ON COLUMN table_process.fail_message                IS 'Error message after task failed';
+COMMENT ON COLUMN table_process.process_parameters          IS 'Table process parameters';
+COMMENT ON COLUMN table_process.summary                     IS 'Max change transaction id of these tasks';
 
 CREATE TABLE optimizing_process_state (
     process_id                bigint PRIMARY KEY,
@@ -437,3 +442,38 @@ COMMENT ON COLUMN http_session.expiry_time IS 'Expiry time';
 COMMENT ON COLUMN http_session.max_interval IS 'Max internal';
 COMMENT ON COLUMN http_session.data_store IS 'Session data store';
 COMMENT ON TABLE http_session IS 'Http session store';
+
+CREATE TABLE IF NOT EXISTS ha_lease (
+  cluster_name       VARCHAR(64)  NOT NULL,
+  service_name       VARCHAR(64)  NOT NULL,
+  node_id            VARCHAR(256) NULL,
+  node_ip            VARCHAR(64)  NULL,
+  server_info_json   TEXT         NULL,
+  lease_expire_ts    BIGINT       NULL,
+  version            INT          NOT NULL DEFAULT 0,
+  updated_at         BIGINT       NOT NULL,
+  PRIMARY KEY (cluster_name, service_name)
+);
+
+CREATE INDEX IF NOT EXISTS idx_ha_lease_expire ON ha_lease (lease_expire_ts);
+CREATE INDEX IF NOT EXISTS idx_ha_lease_node   ON ha_lease (node_id);
+
+CREATE TABLE IF NOT EXISTS bucket_assignments (
+  cluster_name       VARCHAR(64)  NOT NULL,
+  node_key           VARCHAR(256) NOT NULL,
+  server_info_json   TEXT         NULL,
+  assignments_json   TEXT         NULL,
+  last_update_time   BIGINT       NOT NULL DEFAULT 0,
+  node_heartbeat_ts  BIGINT       NOT NULL DEFAULT 0,
+  PRIMARY KEY (cluster_name, node_key)
+);
+
+CREATE INDEX IF NOT EXISTS idx_bucket_assignments_cluster ON bucket_assignments (cluster_name);
+
+COMMENT ON COLUMN service_name IS 'Service name (AMS/TABLE_SERVICE/OPTIMIZING_SERVICE)';
+COMMENT ON COLUMN node_id IS 'Unique node identifier (host:port:uuid)';
+COMMENT ON COLUMN node_ip IS 'Node IP address';
+COMMENT ON COLUMN server_info_json IS 'JSON encoded server info (AmsServerInfo)';
+COMMENT ON COLUMN lease_expire_ts IS 'Lease expiration timestamp (ms since epoch)';
+COMMENT ON COLUMN version IS 'Optimistic lock version of the lease row';
+COMMENT ON COLUMN updated_at IS 'Last update timestamp (ms since epoch)';

@@ -48,6 +48,7 @@ public class PrometheusMetricsReporter implements MetricReporter {
 
   private HTTPServer server;
   private Map<String, String> properties = Collections.emptyMap();
+  private MetricFilter metricFilter = MetricFilter.ACCEPT_ALL;
 
   @Override
   public void open(Map<String, String> properties) {
@@ -56,6 +57,8 @@ public class PrometheusMetricsReporter implements MetricReporter {
         Optional.ofNullable(this.properties.get(PORT))
             .map(Integer::valueOf)
             .orElseThrow(() -> new IllegalArgumentException("Lack required property: " + PORT));
+
+    this.metricFilter = MetricFilter.fromProperties(properties);
 
     try {
       this.server = new HTTPServer(port);
@@ -85,7 +88,7 @@ public class PrometheusMetricsReporter implements MetricReporter {
             .map(Boolean::parseBoolean)
             .orElse(false);
     MetricsCollector collector =
-        new MetricsCollector(globalMetricSet, skipZeroCounters, skipZeroGauges);
+        new MetricsCollector(globalMetricSet, metricFilter, skipZeroCounters, skipZeroGauges);
     collector.register();
   }
 }

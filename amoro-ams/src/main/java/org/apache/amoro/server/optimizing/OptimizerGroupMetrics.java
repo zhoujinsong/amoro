@@ -19,16 +19,6 @@
 package org.apache.amoro.server.optimizing;
 
 import static org.apache.amoro.metrics.MetricDefine.defineGauge;
-import static org.apache.amoro.server.metrics.MetricFilterConfig.F_GROUP_COMMITTING_TABLES;
-import static org.apache.amoro.server.metrics.MetricFilterConfig.F_GROUP_EXECUTING_TABLES;
-import static org.apache.amoro.server.metrics.MetricFilterConfig.F_GROUP_EXECUTING_TASKS;
-import static org.apache.amoro.server.metrics.MetricFilterConfig.F_GROUP_IDLE_TABLES;
-import static org.apache.amoro.server.metrics.MetricFilterConfig.F_GROUP_MEMORY_BYTES_ALLOCATED;
-import static org.apache.amoro.server.metrics.MetricFilterConfig.F_GROUP_OPTIMIZER_INSTANCES;
-import static org.apache.amoro.server.metrics.MetricFilterConfig.F_GROUP_PENDING_TABLES;
-import static org.apache.amoro.server.metrics.MetricFilterConfig.F_GROUP_PENDING_TASKS;
-import static org.apache.amoro.server.metrics.MetricFilterConfig.F_GROUP_PLANING_TABLES;
-import static org.apache.amoro.server.metrics.MetricFilterConfig.F_GROUP_THREADS;
 import static org.apache.amoro.server.optimizing.OptimizingStatus.COMMITTING;
 import static org.apache.amoro.server.optimizing.OptimizingStatus.IDLE;
 import static org.apache.amoro.server.optimizing.OptimizingStatus.PENDING;
@@ -41,15 +31,18 @@ import org.apache.amoro.metrics.Gauge;
 import org.apache.amoro.metrics.Metric;
 import org.apache.amoro.metrics.MetricDefine;
 import org.apache.amoro.metrics.MetricKey;
-import org.apache.amoro.server.metrics.MetricFilterConfig;
-import org.apache.amoro.server.metrics.MetricRegistry;
+import org.apache.amoro.metrics.MetricRegistry;
+import org.apache.amoro.server.optimizing.dra.DynamicAllocationConfig;
+import org.apache.amoro.server.optimizing.dra.DynamicAllocationState;
 import org.apache.amoro.server.resource.OptimizerInstance;
 import org.apache.amoro.shade.guava32.com.google.common.collect.ImmutableMap;
 import org.apache.amoro.shade.guava32.com.google.common.collect.Lists;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.stream.Collectors;
 
 /** Metrics manager for an optimizer group. */
 public class OptimizerGroupMetrics {
@@ -115,6 +108,21 @@ public class OptimizerGroupMetrics {
           .withTags(GROUP_TAG)
           .build();
 
+  public static final MetricDefine OPTIMIZER_GROUP_IDLE_OPTIMIZERS =
+      defineGauge("optimizer_group_idle_optimizers")
+          .withDescription(
+              "Number of optimizer instances with no in-flight task in optimizer group")
+          .withTags(GROUP_TAG)
+          .build();
+
+  public static final MetricDefine OPTIMIZER_GROUP_CONFIG_INVALID =
+      defineGauge("optimizer_group_config_invalid")
+          .withDescription(
+              "1 while the group's dynamic allocation configuration is invalid and the "
+                  + "fail-safe fallback is active, else 0")
+          .withTags(GROUP_TAG)
+          .build();
+
   private final String groupName;
   private final MetricRegistry registry;
   private final OptimizingQueue optimizingQueue;
@@ -134,11 +142,9 @@ public class OptimizerGroupMetrics {
   }
 
   public void register() {
-    MetricFilterConfig filter = MetricFilterConfig.current();
 
-    register(
-        filter,
-        F_GROUP_PENDING_TASKS,
+    registerMetric(
+        registry,
         OPTIMIZER_GROUP_PENDING_TASKS,
         (Gauge<Integer>)
             () ->
@@ -147,67 +153,59 @@ public class OptimizerGroupMetrics {
                         task ->
                             task.getStatus().equals(PLANNED) || task.getStatus().equals(SCHEDULED))
                     .size());
-    register(
-        filter,
-        F_GROUP_EXECUTING_TASKS,
+    registerMetric(
+        registry,
         OPTIMIZER_GROUP_EXECUTING_TASKS,
         (Gauge<Integer>)
             () -> optimizingQueue.collectTasks(task -> task.getStatus().equals(ACKED)).size());
 
-    register(
-        filter,
-        F_GROUP_PLANING_TABLES,
+    registerMetric(
+        registry,
         OPTIMIZER_GROUP_PLANING_TABLES,
         (Gauge<Long>)
             () ->
                 optimizingQueue.getSchedulingPolicy().getTableRuntimeMap().values().stream()
-                    .filter(t -> t.getOptimizingState().getOptimizingStatus().equals(PLANNING))
+                    .filter(t -> t.getOptimizingStatus().equals(PLANNING))
                     .count());
-    register(
-        filter,
-        F_GROUP_PENDING_TABLES,
+    registerMetric(
+        registry,
         OPTIMIZER_GROUP_PENDING_TABLES,
         (Gauge<Long>)
             () ->
                 optimizingQueue.getSchedulingPolicy().getTableRuntimeMap().values().stream()
-                    .filter(t -> t.getOptimizingState().getOptimizingStatus().equals(PENDING))
+                    .filter(t -> t.getOptimizingStatus().equals(PENDING))
                     .count());
-    register(
-        filter,
-        F_GROUP_EXECUTING_TABLES,
+    registerMetric(
+        registry,
         OPTIMIZER_GROUP_EXECUTING_TABLES,
         (Gauge<Long>)
             () ->
                 optimizingQueue.getSchedulingPolicy().getTableRuntimeMap().values().stream()
-                    .filter(t -> t.getOptimizingState().getOptimizingStatus().isProcessing())
+                    .filter(t -> t.getOptimizingStatus().isProcessing())
                     .count());
-    register(
-        filter,
-        F_GROUP_IDLE_TABLES,
+
+    registerMetric(
+        registry,
         OPTIMIZER_GROUP_IDLE_TABLES,
         (Gauge<Long>)
             () ->
                 optimizingQueue.getSchedulingPolicy().getTableRuntimeMap().values().stream()
-                    .filter(t -> t.getOptimizingState().getOptimizingStatus().equals(IDLE))
+                    .filter(t -> t.getOptimizingStatus().equals(IDLE))
                     .count());
-    register(
-        filter,
-        F_GROUP_COMMITTING_TABLES,
+    registerMetric(
+        registry,
         OPTIMIZER_GROUP_COMMITTING_TABLES,
         (Gauge<Long>)
             () ->
                 optimizingQueue.getSchedulingPolicy().getTableRuntimeMap().values().stream()
-                    .filter(t -> t.getOptimizingState().getOptimizingStatus().equals(COMMITTING))
+                    .filter(t -> t.getOptimizingStatus().equals(COMMITTING))
                     .count());
 
-    register(
-        filter,
-        F_GROUP_OPTIMIZER_INSTANCES,
-        OPTIMIZER_GROUP_OPTIMIZER_INSTANCES,
-        (Gauge<Integer>) optimizerInstances::size);
-    register(
-        filter,
-        F_GROUP_MEMORY_BYTES_ALLOCATED,
+    registerMetric(
+        registry, OPTIMIZER_GROUP_OPTIMIZER_INSTANCES, (Gauge<Integer>) optimizerInstances::size);
+
+    registerMetric(
+        registry,
         OPTIMIZER_GROUP_MEMORY_BYTES_ALLOCATED,
         (Gauge<Long>)
             () ->
@@ -215,23 +213,39 @@ public class OptimizerGroupMetrics {
                     .mapToLong(OptimizerInstance::getMemoryMb)
                     .map(mb -> mb * 1024 * 1024)
                     .sum());
-    register(
-        filter,
-        F_GROUP_THREADS,
+
+    registerMetric(
+        registry,
         OPTIMIZER_GROUP_THREADS,
         (Gauge<Long>)
             () ->
                 optimizerInstances.values().stream()
                     .mapToLong(OptimizerInstance::getThreadCount)
                     .sum());
-  }
 
-  /** Register the metric only when the field is whitelisted by the current filter. */
-  private void register(
-      MetricFilterConfig filter, String field, MetricDefine define, Metric metric) {
-    if (filter.allowGroup(field)) {
-      registerMetric(registry, define, metric);
-    }
+    registerMetric(
+        registry,
+        OPTIMIZER_GROUP_IDLE_OPTIMIZERS,
+        (Gauge<Long>)
+            () -> {
+              Set<String> busyTokens =
+                  optimizingQueue
+                      .collectTasks(task -> DynamicAllocationState.occupiesThread(task.getStatus()))
+                      .stream()
+                      .map(TaskRuntime::getToken)
+                      .collect(Collectors.toSet());
+              return optimizerInstances.keySet().stream()
+                  .filter(token -> !busyTokens.contains(token))
+                  .count();
+            });
+    registerMetric(
+        registry,
+        OPTIMIZER_GROUP_CONFIG_INVALID,
+        (Gauge<Integer>)
+            () ->
+                DynamicAllocationConfig.isConfigInvalid(optimizingQueue.getOptimizerGroup())
+                    ? 1
+                    : 0);
   }
 
   public void unregister() {

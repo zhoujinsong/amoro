@@ -32,6 +32,8 @@ public class FieldMergeOperators {
   public static FieldMergeOperator operator(
       String name,
       Type type,
+      String fieldName,
+      Map<String, String> properties,
       BiFunction<Type, Object, Object> convertFromFunction,
       BiFunction<Type, Object, Object> convertToFunction) {
     switch (name) {
@@ -57,6 +59,12 @@ public class FieldMergeOperators {
         return new FieldMergeOperator.BoolOr(type, convertFromFunction, convertToFunction);
       case FieldMergeOperator.MERGE_MAP:
         return new FieldMergeOperator.MergeMap(type, convertFromFunction, convertToFunction);
+      case FieldMergeOperator.COLLECT:
+        boolean distinct =
+            Boolean.parseBoolean(
+                properties.getOrDefault(fieldCollectDistinctProperty(fieldName), "false"));
+        return new FieldMergeOperator.Collect(
+            type, distinct, convertFromFunction, convertToFunction);
       default:
         throw new UnsupportedOperationException("Unsupported merge function:" + name);
     }
@@ -82,6 +90,8 @@ public class FieldMergeOperators {
               operator(
                   properties.get(fieldAggregationProperty),
                   field.type(),
+                  field.name(),
+                  properties,
                   convertFromFunction,
                   convertToFunction);
         } else {
@@ -97,6 +107,10 @@ public class FieldMergeOperators {
 
   public static String fieldAggregationProperty(String fieldName) {
     return "fields." + fieldName + ".aggregate-function";
+  }
+
+  public static String fieldCollectDistinctProperty(String fieldName) {
+    return "fields." + fieldName + ".distinct";
   }
 
   public static FieldMergeOperator[] partialUpdateOperators(Types.StructType struct) {
@@ -128,6 +142,8 @@ public class FieldMergeOperators {
         return Type.TypeID.BOOLEAN.equals(type.typeId());
       case FieldMergeOperator.MERGE_MAP:
         return Type.TypeID.MAP.equals(type.typeId());
+      case FieldMergeOperator.COLLECT:
+        return Type.TypeID.LIST.equals(type.typeId());
       default:
         return false;
     }

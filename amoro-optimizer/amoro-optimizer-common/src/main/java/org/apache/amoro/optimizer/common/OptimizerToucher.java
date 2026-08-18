@@ -32,9 +32,12 @@ import java.util.Map;
 public class OptimizerToucher extends AbstractOptimizerOperator {
   private static final Logger LOG = LoggerFactory.getLogger(OptimizerToucher.class);
 
-  private TokenChangeListener tokenChangeListener;
+  private transient TokenChangeListener tokenChangeListener;
   private final Map<String, String> registerProperties = Maps.newHashMap();
   private final long startTime;
+  private transient volatile Thread runnerThread;
+  private volatile boolean draining = false;
+  private transient boolean drainTokenLossLogged = false;
 
   public OptimizerToucher(OptimizerConfig config) {
     super(config);
@@ -54,21 +57,66 @@ public class OptimizerToucher extends AbstractOptimizerOperator {
 
   public void start() {
     LOG.info("Starting optimizer toucher with configuration:{}", getConfig());
-    while (isStarted()) {
-      try {
-        if (checkToken()) {
-          touch();
+    runnerThread = Thread.currentThread();
+    try {
+      while (isStarted()) {
+        try {
+          if (checkToken()) {
+            touch();
+          }
+          waitAShortTime(getConfig().getHeartBeat());
+        } catch (Throwable t) {
+          LOG.error("Optimizer toucher got an unexpected error", t);
         }
-        waitAShortTime(getConfig().getHeartBeat());
-      } catch (Throwable t) {
-        LOG.error("Optimizer toucher got an unexpected error", t);
       }
+    } finally {
+      runnerThread = null;
     }
     LOG.info("Optimizer toucher stopped");
   }
 
+  /**
+   * Enters drain mode: keep heartbeating with the current token but never re-register. During
+   * graceful shutdown AMS may have already unregistered this optimizer (a scale-down releases the
+   * resource before the pod receives SIGTERM); re-registering on the resulting auth error would
+   * create a ghost optimizer AMS never asked for and rotate the executors' token, so their final
+   * completeTask would be rejected as coming from the wrong optimizer.
+   */
+  public void enterDrainMode() {
+    this.draining = true;
+  }
+
+  @Override
+  public void stop() {
+    super.stop();
+    // Wake the runner immediately if it is sleeping in waitAShortTime, so the heartbeat
+    // loop terminates without waiting up to one full heartbeat interval. waitAShortTime
+    // preserves the interrupt flag so the loop exits cleanly on its next isStarted() check.
+    Thread t = runnerThread;
+    if (t != null) {
+      t.interrupt();
+    }
+  }
+
   private boolean checkToken() {
     if (!tokenIsReady()) {
+      if (draining) {
+        if (!drainTokenLossLogged) {
+          drainTokenLossLogged = true;
+          LOG.warn(
+              "Optimizer token became invalid while draining; skip re-registering to AMS {} "
+                  + "to avoid creating a ghost optimizer",
+              getConfig().getAmsUrl());
+        }
+        return false;
+      }
+      LOG.info(
+          "Registering optimizer to AMS {} (group: {}, mode: {}, threads: {}, memory: {}MB) ...",
+          getConfig().getAmsUrl(),
+          getConfig().getGroupName(),
+          getConfig().isMasterSlaveMode() ? "master-slave" : "single-node",
+          getConfig().getExecutionParallel(),
+          getConfig().getMemorySize());
       try {
         String token =
             callAms(
@@ -89,10 +137,18 @@ public class OptimizerToucher extends AbstractOptimizerOperator {
         if (tokenChangeListener != null) {
           tokenChangeListener.tokenChange(token);
         }
-        LOG.info("Registered optimizer to ams with token:{}", token);
+        LOG.info(
+            "Successfully registered optimizer to AMS {} (group: {}) with token: {}",
+            getConfig().getAmsUrl(),
+            getConfig().getGroupName(),
+            token);
         return true;
       } catch (TException e) {
-        LOG.error("Register optimizer to ams failed", e);
+        LOG.error(
+            "Failed to register optimizer to AMS {} (group: {})",
+            getConfig().getAmsUrl(),
+            getConfig().getGroupName(),
+            e);
         if (e instanceof AmoroException
             && ErrorCodes.FORBIDDEN_ERROR_CODE == ((AmoroException) e).getErrorCode()) {
           System.exit(1); // Don't need to try again
@@ -104,20 +160,27 @@ public class OptimizerToucher extends AbstractOptimizerOperator {
   }
 
   private void touch() {
+    String currentToken = getToken();
     try {
       callAms(
           client -> {
-            client.touch(getToken());
+            client.touch(currentToken);
             return null;
           });
-      LOG.debug("Optimizer[{}] touch ams", getToken());
+      LOG.debug(
+          "Optimizer touch AMS {} succeeded (token: {})", getConfig().getAmsUrl(), currentToken);
     } catch (TException e) {
       if (e instanceof AmoroException
           && ErrorCodes.PLUGIN_RETRY_AUTH_ERROR_CODE == ((AmoroException) e).getErrorCode()) {
+        LOG.error(
+            "Got authorization error from AMS {} during touch (token: {} is now invalid). "
+                + "Will re-register on the next heartbeat cycle.",
+            getConfig().getAmsUrl(),
+            currentToken,
+            e);
         setToken(null);
-        LOG.error("Got authorization error from ams, try to register later", e);
       } else {
-        LOG.error("Touch ams failed", e);
+        LOG.error("Touch AMS {} failed (token: {})", getConfig().getAmsUrl(), currentToken, e);
       }
     }
   }

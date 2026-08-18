@@ -25,7 +25,6 @@ import org.apache.amoro.resource.ResourceGroup;
 import org.apache.amoro.resource.ResourceType;
 import org.apache.amoro.server.dashboard.response.OkResponse;
 import org.apache.amoro.server.manager.AbstractOptimizerContainer;
-import org.apache.amoro.server.resource.ContainerMetadata;
 import org.apache.amoro.server.resource.Containers;
 import org.apache.amoro.server.resource.OptimizerInstance;
 import org.apache.amoro.server.resource.OptimizerManager;
@@ -71,8 +70,7 @@ public class OptimizerController {
         resource.getContainerName());
     ((AbstractOptimizerContainer) rc).releaseResource(resource);
 
-    optimizerManager.deleteResource(resourceId);
-    optimizerManager.deleteOptimizer(resource.getGroupName(), resourceId);
+    optimizerManager.deleteOptimizerAndResource(resource.getGroupName(), resourceId);
     ctx.json(OkResponse.of("Success to release optimizer"));
   }
 
@@ -97,14 +95,5 @@ public class OptimizerController {
 
     optimizerManager.createResource(resource);
     ctx.json(OkResponse.of("success to create optimizer"));
-  }
-
-  /** check if optimizerGroup can be deleted url = /optimize/containers/get */
-  public void getContainers(Context ctx) {
-    ctx.json(
-        OkResponse.of(
-            Containers.getMetadataList().stream()
-                .map(ContainerMetadata::getName)
-                .collect(Collectors.toList())));
   }
 }

@@ -37,15 +37,18 @@ import org.apache.amoro.resource.ResourceGroup;
 import org.apache.amoro.server.AmoroServiceConstants;
 import org.apache.amoro.server.catalog.CatalogManager;
 import org.apache.amoro.server.manager.MetricManager;
+import org.apache.amoro.server.optimizing.TaskRuntime.Status;
+import org.apache.amoro.server.optimizing.dra.DynamicAllocationState;
+import org.apache.amoro.server.persistence.OptimizingProcessState;
 import org.apache.amoro.server.persistence.PersistentBase;
 import org.apache.amoro.server.persistence.TaskFilesPersistence;
 import org.apache.amoro.server.persistence.mapper.OptimizingProcessMapper;
 import org.apache.amoro.server.persistence.mapper.TableBlockerMapper;
 import org.apache.amoro.server.persistence.mapper.TableProcessMapper;
+import org.apache.amoro.server.process.TableProcessMeta;
 import org.apache.amoro.server.resource.OptimizerInstance;
 import org.apache.amoro.server.resource.OptimizerThread;
 import org.apache.amoro.server.resource.QuotaProvider;
-import org.apache.amoro.server.table.DefaultOptimizingState;
 import org.apache.amoro.server.table.DefaultTableRuntime;
 import org.apache.amoro.server.table.blocker.TableBlocker;
 import org.apache.amoro.server.utils.IcebergTableUtil;
@@ -65,6 +68,7 @@ import org.apache.iceberg.util.StructLikeMap;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedList;
 import java.util.List;
@@ -129,36 +133,89 @@ public class OptimizingQueue extends PersistentBase {
   }
 
   private void initTableRuntime(DefaultTableRuntime tableRuntime) {
-    DefaultOptimizingState optimizingState = tableRuntime.getOptimizingState();
-    if (optimizingState.getOptimizingStatus().isProcessing()
-        && optimizingState.getProcessId() != 0) {
-      tableRuntime.recover(new TableOptimizingProcess(tableRuntime));
-    }
+    try {
+      TableOptimizingProcess process = loadProcess(tableRuntime);
 
-    if (optimizingState.isOptimizingEnabled()) {
-      optimizingState.resetTaskQuotas(
+      if (!tableRuntime.getOptimizingConfig().isEnabled()) {
+        closeProcessIfRunning(process);
+        return;
+      }
+
+      tableRuntime.resetTaskQuotas(
           System.currentTimeMillis() - AmoroServiceConstants.QUOTA_LOOK_BACK_TIME);
-      // Close the committing process to avoid duplicate commit on the table.
-      if (optimizingState.getOptimizingStatus() == OptimizingStatus.COMMITTING) {
-        OptimizingProcess process = optimizingState.getOptimizingProcess();
-        if (process != null) {
-          LOG.warn(
-              "Close the committing process {} on table {}",
+
+      if (canResumeProcess(process, tableRuntime)) {
+        if (process.allTasksPrepared()) {
+          LOG.info(
+              "All tasks already completed for process {} on table {} during recovery,"
+                  + " triggering commit",
               process.getProcessId(),
               tableRuntime.getTableIdentifier());
-          process.close();
+          tableRuntime.beginCommitting();
+        } else {
+          tableQueue.offer(process);
         }
-      }
-      if (!optimizingState.getOptimizingStatus().isProcessing()) {
-        scheduler.addTable(tableRuntime);
       } else {
-        tableQueue.offer(new TableOptimizingProcess(tableRuntime));
+        resetTableForRecovery(process, tableRuntime);
+        scheduler.addTable(tableRuntime);
       }
-    } else {
-      OptimizingProcess process = optimizingState.getOptimizingProcess();
-      if (process != null) {
-        process.close();
-      }
+    } catch (Exception e) {
+      LOG.error(
+          "Failed to initialize table runtime for table {}, skipping",
+          tableRuntime.getTableIdentifier(),
+          e);
+    }
+  }
+
+  private TableOptimizingProcess loadProcess(DefaultTableRuntime tableRuntime) {
+    if (tableRuntime.getProcessId() == 0) {
+      return null;
+    }
+    TableProcessMeta meta =
+        getAs(
+            TableProcessMapper.class, mapper -> mapper.getProcessMeta(tableRuntime.getProcessId()));
+    if (meta == null) {
+      return null;
+    }
+    OptimizingProcessState state =
+        getAs(
+            OptimizingProcessMapper.class,
+            mapper -> mapper.getProcessState(tableRuntime.getProcessId()));
+    if (state == null) {
+      LOG.warn(
+          "No optimizing process state found for process {} on table {}, skipping process recovery",
+          tableRuntime.getProcessId(),
+          tableRuntime.getTableIdentifier());
+      return null;
+    }
+    return new TableOptimizingProcess(tableRuntime, meta, state);
+  }
+
+  private boolean canResumeProcess(
+      TableOptimizingProcess process, DefaultTableRuntime tableRuntime) {
+    return process != null
+        && process.getStatus() == ProcessStatus.RUNNING
+        && tableRuntime.getOptimizingStatus().isProcessing()
+        && tableRuntime.getOptimizingStatus() != OptimizingStatus.COMMITTING;
+  }
+
+  private void resetTableForRecovery(
+      TableOptimizingProcess process, DefaultTableRuntime tableRuntime) {
+    closeProcessIfRunning(process);
+    if (tableRuntime.getOptimizingStatus() != OptimizingStatus.IDLE
+        && tableRuntime.getOptimizingStatus() != OptimizingStatus.PENDING) {
+      LOG.warn(
+          "Resetting table {} from {} to IDLE during recovery (process: {})",
+          tableRuntime.getTableIdentifier(),
+          tableRuntime.getOptimizingStatus(),
+          process != null ? process.getStatus() : "null");
+      tableRuntime.completeEmptyProcess();
+    }
+  }
+
+  private void closeProcessIfRunning(TableOptimizingProcess process) {
+    if (process != null && process.getStatus() == ProcessStatus.RUNNING) {
+      process.close(false);
     }
   }
 
@@ -167,14 +224,13 @@ public class OptimizingQueue extends PersistentBase {
   }
 
   public void refreshTable(DefaultTableRuntime tableRuntime) {
-    DefaultOptimizingState optimizingState = tableRuntime.getOptimizingState();
-    if (optimizingState.isOptimizingEnabled()
-        && !optimizingState.getOptimizingStatus().isProcessing()) {
+    if (tableRuntime.getOptimizingConfig().isEnabled()
+        && !tableRuntime.getOptimizingStatus().isProcessing()) {
       LOG.info(
           "Bind queue {} success with table {}",
           optimizerGroup.getName(),
           tableRuntime.getTableIdentifier());
-      optimizingState.resetTaskQuotas(
+      tableRuntime.resetTaskQuotas(
           System.currentTimeMillis() - AmoroServiceConstants.QUOTA_LOOK_BACK_TIME);
       scheduler.addTable(tableRuntime);
     }
@@ -188,8 +244,8 @@ public class OptimizingQueue extends PersistentBase {
    * @return true 如果成功加入调度队列
    */
   public boolean forceTriggerTable(DefaultTableRuntime tableRuntime) {
-    DefaultOptimizingState optimizingState = tableRuntime.getOptimizingState();
-    if (optimizingState.getOptimizingStatus().isProcessing()) {
+    OptimizingStatus optimizingStatus = tableRuntime.getOptimizingStatus();
+    if (optimizingStatus.isProcessing()) {
       LOG.warn(
           "Table {} is already in optimizing process, skip force trigger",
           tableRuntime.getTableIdentifier());
@@ -199,10 +255,10 @@ public class OptimizingQueue extends PersistentBase {
         "Force trigger optimizing for table {} in queue {}",
         tableRuntime.getTableIdentifier(),
         optimizerGroup.getName());
-    optimizingState.resetTaskQuotas(
+    tableRuntime.resetTaskQuotas(
         System.currentTimeMillis() - AmoroServiceConstants.QUOTA_LOOK_BACK_TIME);
     // 重置 lastPlanTime 绕过 minPlanInterval 限制
-    optimizingState.setLastPlanTime(0);
+    tableRuntime.setLastPlanTime(0);
     // 标记强制触发，跳过快照检查
     scheduler.addForceTrigger(tableRuntime.getTableIdentifier());
     // 标记强制触发，planning时临时启用优化配置
@@ -233,10 +289,10 @@ public class OptimizingQueue extends PersistentBase {
     scheduler.removeTable(tableRuntime);
     List<OptimizingProcess> processList =
         tableQueue.stream()
-            .filter(process -> process.optimizingState == tableRuntime.getOptimizingState())
+            .filter(process -> process.getTableId() == tableRuntime.getTableIdentifier().getId())
             .collect(Collectors.toList());
     for (OptimizingProcess process : processList) {
-      process.close();
+      process.close(false);
       clearProcess(process);
     }
     LOG.info(
@@ -251,6 +307,7 @@ public class OptimizingQueue extends PersistentBase {
 
   public TaskRuntime<?> pollTask(
       OptimizerThread thread, long maxWaitTime, boolean breakQuotaLimit) {
+    resetStaleTasksForThread(thread);
     long deadline = calculateDeadline(maxWaitTime);
     TaskRuntime<?> task = fetchScheduledTask(thread, true);
     while (task == null && waitTask(deadline)) {
@@ -340,7 +397,7 @@ public class OptimizingQueue extends PersistentBase {
               long currentTime = System.currentTimeMillis();
               scheduleLock.lock();
               try {
-                tableRuntime.getOptimizingState().setLastPlanTime(currentTime);
+                tableRuntime.setLastPlanTime(currentTime);
                 planningTables.remove(tableRuntime.getTableIdentifier());
                 if (process != null) {
                   tableQueue.offer(process);
@@ -378,19 +435,19 @@ public class OptimizingQueue extends PersistentBase {
           "Force trigger planning for table {}, will temporarily enable optimizing config",
           tableRuntime.getTableIdentifier());
     }
-    tableRuntime.getOptimizingState().beginPlanning();
+    tableRuntime.beginPlanning();
     // 记录原始的enabled状态，planning完成后恢复
-    boolean originalEnabled = tableRuntime.getOptimizingState().getOptimizingConfig().isEnabled();
+    boolean originalEnabled = tableRuntime.getOptimizingConfig().isEnabled();
     try {
       ServerTableIdentifier identifier = tableRuntime.getTableIdentifier();
       AmoroTable<?> table = catalogManager.loadTable(identifier.getIdentifier());
-      DefaultTableRuntime refreshedRuntime = tableRuntime.getOptimizingState().refresh(table);
+      DefaultTableRuntime refreshedRuntime = tableRuntime.refresh(table);
       // 在refresh之后、创建planner之前，临时启用优化配置
       // 因为refresh会从表属性重新读取config，所以必须在refresh之后设置
       if (isForceTrigger) {
         // 重新记录refresh后的enabled状态（refresh可能从表属性重新读取了config）
-        originalEnabled = refreshedRuntime.getOptimizingState().getOptimizingConfig().isEnabled();
-        refreshedRuntime.getOptimizingState().getOptimizingConfig().setEnabled(true);
+        originalEnabled = refreshedRuntime.getOptimizingConfig().isEnabled();
+        refreshedRuntime.getOptimizingConfig().setEnabled(true);
       }
       AbstractOptimizingPlanner planner =
           IcebergTableUtil.createOptimizingPlanner(
@@ -401,17 +458,17 @@ public class OptimizingQueue extends PersistentBase {
       if (planner.isNecessary()) {
         return new TableOptimizingProcess(planner, tableRuntime);
       } else {
-        tableRuntime.getOptimizingState().completeEmptyProcess();
+        tableRuntime.completeEmptyProcess();
         return null;
       }
     } catch (Throwable throwable) {
-      tableRuntime.getOptimizingState().planFailed();
+      tableRuntime.planFailed();
       LOG.error("Planning table {} failed", tableRuntime.getTableIdentifier(), throwable);
       throw throwable;
     } finally {
       // 如果是强制触发的表，planning完成后恢复原始的enabled状态
       if (isForceTrigger) {
-        tableRuntime.getOptimizingState().getOptimizingConfig().setEnabled(originalEnabled);
+        tableRuntime.getOptimizingConfig().setEnabled(originalEnabled);
         LOG.info(
             "Restore optimizing config enabled={} for table {} after force trigger planning",
             originalEnabled,
@@ -441,8 +498,74 @@ public class OptimizingQueue extends PersistentBase {
         .collect(Collectors.toList());
   }
 
+  /**
+   * Snapshot the demand-side load of this queue for dynamic allocation: busy threads, serviceable
+   * PLANNED tasks (quota-mode aware, see {@link DynamicAllocationState#serviceablePlannedCount}),
+   * and PENDING tables. PENDING tables are observable with zero optimizers, which makes them the
+   * only scale-up signal on a cold group where nothing polls and planning never runs.
+   */
+  public DynamicAllocationState.GroupLoad collectDynamicAllocationLoad() {
+    Map<Long, Integer> plannedByTable = Maps.newHashMap();
+    Map<Long, Integer> occupiedByTable = Maps.newHashMap();
+    Map<String, Integer> inFlightByToken = Maps.newHashMap();
+    int busyThreads = 0;
+    for (TaskRuntime<?> task : collectTasks()) {
+      if (DynamicAllocationState.occupiesThread(task.getStatus())) {
+        busyThreads++;
+        occupiedByTable.merge(task.getTableId(), 1, Integer::sum);
+        inFlightByToken.merge(task.getToken(), 1, Integer::sum);
+      } else if (task.getStatus() == Status.PLANNED) {
+        plannedByTable.merge(task.getTableId(), 1, Integer::sum);
+      }
+    }
+    Map<Long, Double> targetQuotaByTable = Maps.newHashMap();
+    int pendingTables = 0;
+    for (DefaultTableRuntime tableRuntime : scheduler.snapshotTableRuntimes()) {
+      targetQuotaByTable.put(
+          tableRuntime.getTableIdentifier().getId(),
+          tableRuntime.getOptimizingConfig().getTargetQuota());
+      if (tableRuntime.getOptimizingStatus() == OptimizingStatus.PENDING) {
+        pendingTables++;
+      }
+    }
+    List<DynamicAllocationState.TableDemand> demands = Lists.newArrayList();
+    plannedByTable.forEach(
+        (tableId, planned) ->
+            demands.add(
+                new DynamicAllocationState.TableDemand(
+                    planned,
+                    // Unknown table (racing removal): default to proportional, counting in full.
+                    targetQuotaByTable.getOrDefault(tableId, 1.0),
+                    occupiedByTable.getOrDefault(tableId, 0))));
+    return new DynamicAllocationState.GroupLoad(
+        busyThreads,
+        DynamicAllocationState.serviceablePlannedCount(demands),
+        pendingTables,
+        inFlightByToken);
+  }
+
   public void retryTask(TaskRuntime<?> taskRuntime) {
     findProcess(taskRuntime.getTaskId()).resetTask((TaskRuntime<RewriteStageTask>) taskRuntime);
+  }
+
+  private void resetStaleTasksForThread(OptimizerThread thread) {
+    // Only reset ACKED tasks: if the same (token, threadId) is polling again,
+    // the executor must have finished execution (poll → ack → execute → complete → poll).
+    // SCHEDULED tasks are NOT reset because the executor can still ack them normally,
+    // even after AMS restart.
+    collectTasks(
+            task ->
+                task.getStatus() == TaskRuntime.Status.ACKED
+                    && Objects.equals(task.getToken(), thread.getToken())
+                    && task.getThreadId() == thread.getThreadId())
+        .forEach(
+            task -> {
+              LOG.warn(
+                  "Resetting stale ACKED task {} because optimizer thread {} is polling new task",
+                  task.getTaskId(),
+                  thread);
+              retryTask(task);
+            });
   }
 
   public ResourceGroup getOptimizerGroup() {
@@ -498,7 +621,7 @@ public class OptimizingQueue extends PersistentBase {
     private final Lock lock = new ReentrantLock();
     private final long processId;
     private final OptimizingType optimizingType;
-    private final DefaultOptimizingState optimizingState;
+    private final DefaultTableRuntime tableRuntime;
     private final long planTime;
     private final long targetSnapshotId;
     private final long targetChangeSnapshotId;
@@ -526,7 +649,7 @@ public class OptimizingQueue extends PersistentBase {
             }
             if (task != null) {
               optimizingTasksMap
-                  .computeIfAbsent(optimizingState.getTableIdentifier(), k -> new AtomicInteger(0))
+                  .computeIfAbsent(tableRuntime.getTableIdentifier(), k -> new AtomicInteger(0))
                   .incrementAndGet();
               task.schedule(thread);
             }
@@ -544,7 +667,7 @@ public class OptimizingQueue extends PersistentBase {
     public TableOptimizingProcess(
         AbstractOptimizingPlanner planner, DefaultTableRuntime tableRuntime) {
       processId = planner.getProcessId();
-      optimizingState = tableRuntime.getOptimizingState();
+      this.tableRuntime = tableRuntime;
       optimizingType = planner.getOptimizingType();
       planTime = planner.getPlanTime();
       targetSnapshotId = planner.getTargetSnapshotId();
@@ -555,31 +678,37 @@ public class OptimizingQueue extends PersistentBase {
       beginAndPersistProcess();
     }
 
-    public TableOptimizingProcess(DefaultTableRuntime tableRuntime) {
-      optimizingState = tableRuntime.getOptimizingState();
-      processId = optimizingState.getProcessId();
-      optimizingType = optimizingState.getOptimizingType();
-      targetSnapshotId = optimizingState.getTargetSnapshotId();
-      targetChangeSnapshotId = optimizingState.getTargetChangeSnapshotId();
-      planTime = optimizingState.getLastPlanTime();
-      if (optimizingState.getFromSequence() != null) {
-        fromSequence = optimizingState.getFromSequence();
+    public TableOptimizingProcess(
+        DefaultTableRuntime tableRuntime,
+        TableProcessMeta processMeta,
+        OptimizingProcessState processState) {
+      this.tableRuntime = tableRuntime;
+      processId = tableRuntime.getProcessId();
+      optimizingType = OptimizingType.valueOf(processMeta.getProcessType());
+      targetSnapshotId = processState.getTargetSnapshotId();
+      targetChangeSnapshotId = processState.getTargetChangeSnapshotId();
+      planTime = processMeta.getCreateTime();
+      if (processState.getFromSequence() != null) {
+        fromSequence = processState.getFromSequence();
       }
-      if (optimizingState.getToSequence() != null) {
-        toSequence = optimizingState.getToSequence();
+      if (processState.getToSequence() != null) {
+        toSequence = processState.getToSequence();
       }
-      if (this.status != ProcessStatus.KILLED) {
-        tableRuntime.recover(this);
-      }
+      this.status = processMeta.getStatus();
+      tableRuntime.recover(this);
       loadTaskRuntimes(this);
     }
 
     private int getQuotaLimit() {
-      double targetQuota =
-          optimizingState.getTableConfiguration().getOptimizingConfig().getTargetQuota();
+      double targetQuota = tableRuntime.getOptimizingConfig().getTargetQuota();
       return targetQuota > 1
           ? (int) targetQuota
           : (int) Math.ceil(targetQuota * getAvailableCore());
+    }
+
+    @Override
+    public long getTableId() {
+      return tableRuntime.getTableIdentifier().getId();
     }
 
     @Override
@@ -598,15 +727,19 @@ public class OptimizingQueue extends PersistentBase {
     }
 
     @Override
-    public void close() {
+    public void close(boolean needCommit) {
       lock.lock();
       try {
         if (this.status != ProcessStatus.RUNNING) {
           return;
         }
-        this.status = ProcessStatus.CLOSED;
-        this.endTime = System.currentTimeMillis();
-        persistAndSetCompleted(false);
+        if (tableRuntime.isAllowPartialCommit() && needCommit) {
+          tableRuntime.beginCommitting();
+        } else {
+          this.status = ProcessStatus.CLOSED;
+          this.endTime = System.currentTimeMillis();
+          persistAndSetCompleted(false);
+        }
       } finally {
         lock.unlock();
       }
@@ -644,7 +777,7 @@ public class OptimizingQueue extends PersistentBase {
       lock.lock();
       try {
         optimizingTasksMap.computeIfPresent(
-            optimizingState.getTableIdentifier(),
+            tableRuntime.getTableIdentifier(),
             (k, v) -> {
               if (v.get() > 0) {
                 v.decrementAndGet();
@@ -652,11 +785,11 @@ public class OptimizingQueue extends PersistentBase {
               return v;
             });
         try {
-          optimizingState.addTaskQuota(taskRuntime.getCurrentQuota());
+          tableRuntime.addTaskQuota(taskRuntime.getCurrentQuota());
         } catch (Throwable throwable) {
           LOG.warn(
               "{} failed to add task quota {}, ignore it",
-              optimizingState.getTableIdentifier(),
+              tableRuntime.getTableIdentifier(),
               taskRuntime.getTaskId(),
               throwable);
         }
@@ -670,26 +803,38 @@ public class OptimizingQueue extends PersistentBase {
         if (taskRuntime.getStatus() == TaskRuntime.Status.SUCCESS) {
           // the lock of TableOptimizingProcess makes it thread-safe
           if (allTasksPrepared()
-              && optimizingState.getOptimizingStatus().isProcessing()
-              && optimizingState.getOptimizingStatus() != OptimizingStatus.COMMITTING) {
-            optimizingState.beginCommitting();
+              && tableRuntime.getOptimizingStatus().isProcessing()
+              && tableRuntime.getOptimizingStatus() != OptimizingStatus.COMMITTING) {
+            tableRuntime.beginCommitting();
           }
         } else if (taskRuntime.getStatus() == TaskRuntime.Status.FAILED) {
-          if (taskRuntime.getRetry() < optimizingState.getMaxExecuteRetryCount()) {
+          if (taskRuntime.getRetry()
+              < tableRuntime.getOptimizingConfig().getMaxExecuteRetryCount()) {
             LOG.info(
                 "Put task {} to retry queue, because {}",
                 taskRuntime.getTaskId(),
                 taskRuntime.getFailReason());
             retryTask(taskRuntime);
           } else {
-            LOG.info(
-                "Task {} has reached the max execute retry count. Process {} failed.",
-                taskRuntime.getTaskId(),
-                processId);
-            this.failedReason = taskRuntime.getFailReason();
-            this.status = ProcessStatus.FAILED;
-            this.endTime = taskRuntime.getEndTime();
-            persistAndSetCompleted(false);
+            if (tableRuntime.isAllowPartialCommit()
+                && tableRuntime.getOptimizingStatus().isProcessing()
+                && tableRuntime.getOptimizingStatus() != OptimizingStatus.COMMITTING) {
+              LOG.info(
+                  "Task {} has reached the max execute retry count. Process {} cancels unfinished tasks and commits SUCCESS tasks.",
+                  taskRuntime.getTaskId(),
+                  processId);
+              failedReason = taskRuntime.getFailReason();
+              tableRuntime.beginCommitting();
+            } else {
+              LOG.info(
+                  "Task {} has reached the max execute retry count. Process {} failed.",
+                  taskRuntime.getTaskId(),
+                  processId);
+              this.failedReason = taskRuntime.getFailReason();
+              this.status = ProcessStatus.FAILED;
+              this.endTime = taskRuntime.getEndTime();
+              persistAndSetCompleted(false);
+            }
           }
         }
       } finally {
@@ -771,22 +916,29 @@ public class OptimizingQueue extends PersistentBase {
 
     public int getActualQuota() {
       return optimizingTasksMap
-          .getOrDefault(optimizingState.getTableIdentifier(), new AtomicInteger(0))
+          .getOrDefault(tableRuntime.getTableIdentifier(), new AtomicInteger(0))
           .get();
     }
 
     @Override
     public void commit() {
+      List<TaskRuntime<RewriteStageTask>> successTasks =
+          taskMap.values().stream()
+              .filter(task -> task.getStatus() == Status.SUCCESS)
+              .collect(Collectors.toList());
       LOG.debug(
           "{} get {} tasks of {} partitions to commit",
-          optimizingState.getTableIdentifier(),
-          taskMap.size(),
-          taskMap.values());
+          tableRuntime.getTableIdentifier(),
+          successTasks.size(),
+          successTasks.stream()
+              .map(task -> task.getTaskDescriptor().getPartition())
+              .distinct()
+              .count());
 
       lock.lock();
       try {
         if (hasCommitted) {
-          LOG.warn("{} has already committed, give up", optimizingState.getTableIdentifier());
+          LOG.warn("{} has already committed, give up", tableRuntime.getTableIdentifier());
           try {
             persistAndSetCompleted(status == ProcessStatus.SUCCESS);
           } catch (Exception ignored) {
@@ -796,16 +948,23 @@ public class OptimizingQueue extends PersistentBase {
         try {
           hasCommitted = true;
           buildCommit().commit();
-          status = ProcessStatus.SUCCESS;
+          if (allTasksPrepared()) {
+            status = ProcessStatus.SUCCESS;
+          } else if (taskMap.values().stream()
+              .anyMatch(task -> task.getStatus() == TaskRuntime.Status.FAILED)) {
+            status = ProcessStatus.FAILED;
+          } else {
+            status = ProcessStatus.CLOSED;
+          }
           endTime = System.currentTimeMillis();
-          persistAndSetCompleted(true);
+          persistAndSetCompleted(status == ProcessStatus.SUCCESS);
         } catch (PersistenceException e) {
           LOG.warn(
               "{} failed to persist process completed, will retry next commit",
-              optimizingState.getTableIdentifier(),
+              tableRuntime.getTableIdentifier(),
               e);
         } catch (Throwable t) {
-          LOG.error("{} Commit optimizing failed ", optimizingState.getTableIdentifier(), t);
+          LOG.error("{} Commit optimizing failed ", tableRuntime.getTableIdentifier(), t);
           status = ProcessStatus.FAILED;
           failedReason = ExceptionUtil.getErrorMessage(t, 4000);
           endTime = System.currentTimeMillis();
@@ -831,7 +990,7 @@ public class OptimizingQueue extends PersistentBase {
       MixedTable table =
           (MixedTable)
               catalogManager
-                  .loadTable(optimizingState.getTableIdentifier().getIdentifier())
+                  .loadTable(tableRuntime.getTableIdentifier().getIdentifier())
                   .originalTable();
       if (table.isUnkeyedTable()) {
         return new UnKeyedTableCommit(targetSnapshotId, table, taskMap.values());
@@ -868,20 +1027,23 @@ public class OptimizingQueue extends PersistentBase {
                   TableProcessMapper.class,
                   mapper ->
                       mapper.insertProcess(
-                          optimizingState.getTableIdentifier().getId(),
+                          tableRuntime.getTableIdentifier().getId(),
                           processId,
+                          "",
                           status,
                           optimizingType.name().toUpperCase(),
-                          optimizingState.getOptimizingStatus().name().toLowerCase(),
+                          tableRuntime.getOptimizingStatus().name().toLowerCase(),
                           "AMORO",
+                          0,
                           planTime,
+                          new HashMap<>(),
                           getSummary().summaryAsMap(false))),
           () ->
               doAs(
                   OptimizingProcessMapper.class,
                   mapper ->
                       mapper.insertInternalProcessState(
-                          optimizingState.getTableIdentifier().getId(),
+                          tableRuntime.getTableIdentifier().getId(),
                           processId,
                           targetSnapshotId,
                           targetChangeSnapshotId,
@@ -892,7 +1054,7 @@ public class OptimizingQueue extends PersistentBase {
                   OptimizingProcessMapper.class,
                   mapper -> mapper.insertTaskRuntimes(Lists.newArrayList(taskMap.values()))),
           () -> TaskFilesPersistence.persistTaskInputs(processId, taskMap.values()),
-          () -> optimizingState.beginProcess(this));
+          () -> tableRuntime.beginProcess(this));
     }
 
     private void persistAndSetCompleted(boolean success) {
@@ -907,14 +1069,17 @@ public class OptimizingQueue extends PersistentBase {
                   TableProcessMapper.class,
                   mapper ->
                       mapper.updateProcess(
-                          optimizingState.getTableIdentifier().getId(),
+                          tableRuntime.getTableIdentifier().getId(),
                           processId,
+                          "",
                           status,
-                          optimizingState.getOptimizingStatus().name().toLowerCase(),
+                          tableRuntime.getOptimizingStatus().name().toLowerCase(),
+                          0,
                           System.currentTimeMillis(),
                           getFailedReason(),
+                          new HashMap<>(),
                           getSummary().summaryAsMap(false))),
-          () -> optimizingState.completeProcess(success),
+          () -> tableRuntime.completeProcess(success),
           () -> clearProcess(this));
     }
 
@@ -929,7 +1094,7 @@ public class OptimizingQueue extends PersistentBase {
                 OptimizingProcessMapper.class,
                 mapper ->
                     mapper.selectTaskRuntimes(
-                        optimizingState.getTableIdentifier().getId(), processId));
+                        tableRuntime.getTableIdentifier().getId(), processId));
         Map<Integer, RewriteFilesInput> inputs = TaskFilesPersistence.loadTaskInputs(processId);
         taskRuntimes.forEach(
             taskRuntime -> {
@@ -940,6 +1105,15 @@ public class OptimizingQueue extends PersistentBase {
               taskMap.put(taskRuntime.getTaskId(), taskRuntime);
               if (taskRuntime.getStatus() == TaskRuntime.Status.PLANNED) {
                 taskQueue.offer(taskRuntime);
+              } else if (taskRuntime.getStatus() == TaskRuntime.Status.SCHEDULED
+                  || taskRuntime.getStatus() == TaskRuntime.Status.ACKED) {
+                // Don't reset — let the optimizer finish execution and report
+                // the result. If the optimizer is dead, OptimizerKeeper will
+                // detect the stale token and reset the task via retryTask().
+                LOG.debug(
+                    "Keeping task {} in {} during recovery, waiting for optimizer to complete",
+                    taskRuntime.getTaskId(),
+                    taskRuntime.getStatus());
               } else if (taskRuntime.getStatus() == TaskRuntime.Status.FAILED) {
                 retryTask(taskRuntime);
               }
@@ -949,7 +1123,7 @@ public class OptimizingQueue extends PersistentBase {
             "Load task inputs failed, close the optimizing process : {}",
             optimizingProcess.getProcessId(),
             e);
-        optimizingProcess.close();
+        optimizingProcess.close(false);
       }
     }
 
@@ -960,7 +1134,7 @@ public class OptimizingQueue extends PersistentBase {
             new TaskRuntime<>(new OptimizingTaskId(processId, taskId++), taskDescriptor);
         LOG.info(
             "{} plan new task {}, summary {}",
-            optimizingState.getTableIdentifier(),
+            tableRuntime.getTableIdentifier(),
             taskRuntime.getTaskId(),
             taskRuntime.getSummary());
         taskRuntime.getCompletedFuture().whenCompleted(() -> acceptResult(taskRuntime));

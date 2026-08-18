@@ -22,11 +22,13 @@ import org.apache.amoro.data.DataFileType;
 import org.apache.amoro.data.DataTreeNode;
 import org.apache.amoro.data.PrimaryKeyedFile;
 import org.apache.amoro.io.reader.AbstractKeyedDataReader;
+import org.apache.amoro.io.reader.AbstractMergeDataReader;
 import org.apache.amoro.io.reader.GenericMergeDataReader;
 import org.apache.amoro.io.reader.GenericReplaceDataReader;
 import org.apache.amoro.scan.BasicMixedFileScanTask;
 import org.apache.amoro.scan.MixedFileScanTask;
 import org.apache.amoro.scan.NodeFileScanTask;
+import org.apache.amoro.shade.guava32.com.google.common.base.Preconditions;
 import org.apache.amoro.shade.guava32.com.google.common.collect.Sets;
 import org.apache.amoro.table.KeyedTable;
 import org.apache.amoro.table.MixedTable;
@@ -45,23 +47,29 @@ import org.apache.iceberg.types.TypeUtil;
 import java.io.IOException;
 import java.util.List;
 import java.util.Set;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
 public class MixedIcebergOptimizingDataReader implements OptimizingDataReader {
   public static final String NODE_ID = "node-id";
-  private final MixedTable table;
+  protected final MixedTable table;
 
-  private final StructLikeCollections structLikeCollections;
+  protected final StructLikeCollections structLikeCollections;
 
-  private final RewriteFilesInput input;
+  protected final RewriteFilesInput input;
+  protected final boolean needChangeLogs;
 
-  private AbstractKeyedDataReader<Record> reader;
+  protected AbstractKeyedDataReader<Record> reader;
 
   public MixedIcebergOptimizingDataReader(
-      MixedTable table, StructLikeCollections structLikeCollections, RewriteFilesInput input) {
+      MixedTable table,
+      StructLikeCollections structLikeCollections,
+      RewriteFilesInput input,
+      boolean needChangeLogs) {
     this.table = table;
     this.structLikeCollections = structLikeCollections;
     this.input = input;
+    this.needChangeLogs = needChangeLogs;
   }
 
   @Override
@@ -85,6 +93,38 @@ public class MixedIcebergOptimizingDataReader implements OptimizingDataReader {
     AbstractKeyedDataReader<Record> reader = mixedTableDataReader(schema);
     return wrapIterator2Iterable(
         reader.readDeletedData(nodeFileScanTask(input.rePosDeletedDataFilesForMixed())));
+  }
+
+  public Iterable<AbstractMergeDataReader.ChangeLog<Record>> readChangeLogs() {
+    Preconditions.checkState(
+        needChangeLogs, "Reader does not have the change log reading feature enabled");
+    Preconditions.checkState(reader instanceof AbstractMergeDataReader);
+    return ((AbstractMergeDataReader<Record>) reader).readChangeLogs();
+  }
+
+  /**
+   * Set a consumer to stream change logs as they are generated during {@link #readData()}, instead
+   * of buffering them in memory. Must be called before {@link #readData()}.
+   */
+  public void setChangeLogConsumer(Consumer<AbstractMergeDataReader.ChangeLog<Record>> consumer) {
+    // Ensure reader is created first
+    AbstractKeyedDataReader<Record> reader = mixedTableDataReader(table.schema());
+    if (reader instanceof AbstractMergeDataReader) {
+      ((AbstractMergeDataReader<Record>) reader).setChangeLogConsumer(consumer);
+    }
+  }
+
+  /**
+   * Set a handler to output merged data from position-deleted records in readDeletedData. Must be
+   * called before readDeletedData. When set, changeDataMap entries are removed immediately during
+   * readDeletedData instead of being forcePut back, reducing memory pressure.
+   */
+  public void setDeletedDataHandler(Consumer<Record> handler) {
+    // Ensure reader is created first
+    AbstractKeyedDataReader<Record> reader = mixedTableDataReader(table.schema());
+    if (reader instanceof AbstractMergeDataReader) {
+      ((AbstractMergeDataReader<Record>) reader).setDeletedDataHandler(handler);
+    }
   }
 
   @Override
@@ -116,34 +156,42 @@ public class MixedIcebergOptimizingDataReader implements OptimizingDataReader {
     }
 
     if (MixedTableUtil.isMergeDataFunction(table)) {
-      reader =
-          new GenericMergeDataReader(
-              table.io(),
-              table.schema(),
-              requiredSchema,
-              primaryKeySpec,
-              table.properties().get(org.apache.iceberg.TableProperties.DEFAULT_NAME_MAPPING),
-              false,
-              IdentityPartitionConverters::convertConstant,
-              false,
-              structLikeCollections,
-              true,
-              table.properties());
-
+      reader = mergeDataReader(requiredSchema, primaryKeySpec);
     } else {
-      reader =
-          new GenericReplaceDataReader(
-              table.io(),
-              table.schema(),
-              requiredSchema,
-              primaryKeySpec,
-              table.properties().get(org.apache.iceberg.TableProperties.DEFAULT_NAME_MAPPING),
-              false,
-              IdentityPartitionConverters::convertConstant,
-              false,
-              structLikeCollections);
+      reader = replaceDataReader(requiredSchema, primaryKeySpec);
     }
     return reader;
+  }
+
+  protected AbstractKeyedDataReader<Record> mergeDataReader(
+      Schema requiredSchema, PrimaryKeySpec primaryKeySpec) {
+    return new GenericMergeDataReader(
+        table.io(),
+        table.schema(),
+        requiredSchema,
+        primaryKeySpec,
+        table.properties().get(org.apache.iceberg.TableProperties.DEFAULT_NAME_MAPPING),
+        false,
+        IdentityPartitionConverters::convertConstant,
+        false,
+        structLikeCollections,
+        true,
+        needChangeLogs,
+        table.properties());
+  }
+
+  protected AbstractKeyedDataReader<Record> replaceDataReader(
+      Schema requiredSchema, PrimaryKeySpec primaryKeySpec) {
+    return new GenericReplaceDataReader(
+        table.io(),
+        table.schema(),
+        requiredSchema,
+        primaryKeySpec,
+        table.properties().get(org.apache.iceberg.TableProperties.DEFAULT_NAME_MAPPING),
+        false,
+        IdentityPartitionConverters::convertConstant,
+        false,
+        structLikeCollections);
   }
 
   private NodeFileScanTask nodeFileScanTask(List<PrimaryKeyedFile> dataFiles) {

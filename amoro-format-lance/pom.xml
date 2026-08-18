@@ -16,22 +16,19 @@
   ~ See the License for the specific language governing permissions and
   ~ limitations under the License.
   -->
-
-<project xmlns="http://maven.apache.org/POM/4.0.0"
-         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+<project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
          xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
     <modelVersion>4.0.0</modelVersion>
     <parent>
         <groupId>org.apache.amoro</groupId>
         <artifactId>amoro-parent</artifactId>
         <version>tclake-0.9.0-163-SNAPSHOT</version>
+        <relativePath>../pom.xml</relativePath>
     </parent>
 
     <artifactId>amoro-format-lance</artifactId>
     <name>Amoro Project Lance Format</name>
     <url>https://amoro.apache.org</url>
-    <profiles>
-    </profiles>
 
     <dependencies>
         <dependency>
@@ -55,16 +52,19 @@
             <artifactId>lance-core</artifactId>
             <version>${lance.version}</version>
         </dependency>
+
         <dependency>
             <groupId>org.lance</groupId>
             <artifactId>lance-namespace-hive3</artifactId>
             <version>${lance-namespace-impls.version}</version>
         </dependency>
+
         <dependency>
             <groupId>org.lance</groupId>
             <artifactId>lance-namespace-core</artifactId>
             <version>${lance-namespace.version}</version>
         </dependency>
+
         <dependency>
             <groupId>org.lance</groupId>
             <artifactId>lance-namespace-apache-client</artifactId>
@@ -76,6 +76,11 @@
             <groupId>org.questdb</groupId>
             <artifactId>jar-jni</artifactId>
             <version>1.1.1</version>
+        </dependency>
+
+        <dependency>
+            <groupId>org.apache.arrow</groupId>
+            <artifactId>arrow-memory-core</artifactId>
         </dependency>
         <dependency>
             <groupId>org.apache.arrow</groupId>
@@ -103,6 +108,28 @@
             <groupId>io.netty</groupId>
             <artifactId>netty-common</artifactId>
             <version>4.1.100.Final</version>
+        </dependency>
+
+        <!-- COS 存储依赖，用于 COS 集成测试时 HMS 识别 cosn:// 协议 -->
+        <dependency>
+            <groupId>com.qcloud.cos</groupId>
+            <artifactId>hadoop-cos</artifactId>
+            <version>3.4.0-8.3.20</version>
+        </dependency>
+        <!-- COS SDK，LanceCOSCredentialsProvider 使用其 COSCredentials / SessionCredentials 接口读取 TCLake 动态密钥 -->
+        <dependency>
+            <groupId>com.qcloud</groupId>
+            <artifactId>cos_api-bundle</artifactId>
+            <version>5.6.246.3</version>
+        </dependency>
+
+        <dependency>
+            <groupId>org.apache.iceberg</groupId>
+            <artifactId>iceberg-aws</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.apache.iceberg</groupId>
+            <artifactId>iceberg-aliyun</artifactId>
         </dependency>
 
         <!-- Test dependencies -->
@@ -154,18 +181,6 @@
             <version>10.14.2.0</version>
             <scope>test</scope>
         </dependency>
-        <!-- COS 存储依赖，用于 COS 集成测试时 HMS 识别 cosn:// 协议 -->
-        <dependency>
-            <groupId>com.qcloud.cos</groupId>
-            <artifactId>hadoop-cos</artifactId>
-            <version>3.4.0-8.3.20</version>
-        </dependency>
-        <!-- COS SDK，LanceCOSCredentialsProvider 使用其 COSCredentials / SessionCredentials 接口读取 TCLake 动态密钥 -->
-        <dependency>
-            <groupId>com.qcloud</groupId>
-            <artifactId>cos_api-bundle</artifactId>
-            <version>5.6.246.3</version>
-        </dependency>
     </dependencies>
 
     <build>
@@ -179,5 +194,4 @@
             </plugin>
         </plugins>
     </build>
-
 </project>

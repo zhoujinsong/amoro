@@ -117,6 +117,14 @@ public class AmsEnvironment {
         Objects.requireNonNull(this.getClass().getClassLoader().getResource("")).getPath();
     FileUtils.writeStringToFile(
         new File(rootPath + "/conf/config.yaml"), getAmsConfig(), Charset.defaultCharset());
+    FileUtils.writeStringToFile(
+        new File(rootPath + "/conf/plugins/table-runtime-factories.yaml"),
+        getTableRuntimeFactoriesConfig(),
+        Charset.defaultCharset());
+    FileUtils.writeStringToFile(
+        new File(rootPath + "/conf/plugins/rest-extensions.yaml"),
+        getRestExtensionsConfig(),
+        Charset.defaultCharset());
     System.setProperty(Environments.AMORO_HOME, rootPath);
     System.setProperty("derby.init.sql.dir", path + "../classes/sql/derby/");
     serviceContainer = new AmoroServiceContainer();
@@ -361,8 +369,6 @@ public class AmsEnvironment {
         + "  refresh-table-thread-count: 10\n"
         + "  refresh-table-interval: 60000 #1min\n"
         + "  expire-table-thread-count: 10\n"
-        + "  clean-orphan-file-thread-count: 10\n"
-        + "  sync-hive-tables-thread-count: 10\n"
         + "\n"
         + "  thrift-server:\n"
         + "    max-message-size: 104857600 # 100MB\n"
@@ -414,5 +420,16 @@ public class AmsEnvironment {
         + "metric-reporters:\n"
         + "  - name: mocked-reporter\n"
         + "    properties:\n";
+  }
+
+  private String getTableRuntimeFactoriesConfig() {
+    return "table-runtime-factories:\n"
+        + "  - name: default\n"
+        + "    enabled: true\n"
+        + "    priority: 100\n";
+  }
+
+  private String getRestExtensionsConfig() {
+    return "rest-extensions:\n" + "  - name: iceberg-rest-catalog\n" + "    enabled: true\n";
   }
 }

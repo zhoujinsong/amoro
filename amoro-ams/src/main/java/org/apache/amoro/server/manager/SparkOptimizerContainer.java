@@ -113,7 +113,7 @@ public class SparkOptimizerContainer extends AbstractOptimizerContainer {
       String startUpCmd = String.format("%s && %s", exportCmd, startUpArgs);
       String[] cmd = {"/bin/sh", "-c", startUpCmd};
       LOG.info("Starting spark optimizer using command : {}", startUpCmd);
-      Process exec = Runtime.getRuntime().exec(cmd);
+      Process exec = new ProcessBuilder(cmd).redirectErrorStream(true).start();
       Map<String, String> startUpStatesMap = Maps.newHashMap();
       if (deployedOnKubernetes()) {
         SparkConfUtil sparkConf =
@@ -167,18 +167,21 @@ public class SparkOptimizerContainer extends AbstractOptimizerContainer {
                 OptimizerProperties.EXPORT_PROPERTY_PREFIX + ENV_HADOOP_USER_NAME, "hadoop");
     String jobArgs = super.buildOptimizerStartupArgsString(resource);
     // ./bin/spark-submit --master <master> --deploy-mode=<sparkMode> <options> --proxy-user <user>
+    // --name <appName>
     // --class
     // <main-class>
     // <job-file>
     // <arguments>
     //  options: --conf <property=value>
     return String.format(
-        "%s/bin/spark-submit --master %s --deploy-mode=%s %s --proxy-user %s --class %s %s %s",
+        "%s/bin/spark-submit --master %s --deploy-mode=%s %s --proxy-user %s --name %s --class %s %s %s",
         sparkHome,
         sparkMaster,
         deployMode.getValue(),
         sparkOptions,
         proxyUser,
+        String.join(
+            "-", "Amoro-spark-optimizer", resource.getGroupName(), resource.getResourceId()),
         SPARK_JOB_MAIN_CLASS,
         jobUri,
         jobArgs);
@@ -199,6 +202,11 @@ public class SparkOptimizerContainer extends AbstractOptimizerContainer {
   }
 
   private void addKubernetesProperties(Resource resource, SparkConfUtil sparkConf) {
+    sparkConf.putToOptions(
+        SparkConfKeys.KUBERNETES_SUBMISSION_WAIT_APP_COMPLETION,
+        StringUtils.defaultIfEmpty(
+            sparkConf.configValue(SparkConfKeys.KUBERNETES_SUBMISSION_WAIT_APP_COMPLETION),
+            "false"));
     String driverName = kubernetesDriverName(resource);
     sparkConf.putToOptions(
         SparkOptimizerContainer.SparkConfKeys.KUBERNETES_DRIVER_NAME, driverName);
@@ -329,7 +337,10 @@ public class SparkOptimizerContainer extends AbstractOptimizerContainer {
     public static final String KUBERNETES_IMAGE_REF = "spark.kubernetes.container.image";
     public static final String KUBERNETES_DRIVER_NAME = "spark.kubernetes.driver.pod.name";
     public static final String KUBERNETES_NAMESPACE = "spark.kubernetes.namespace";
-    public static final String KUBERNETES_EXECUTOR_LABEL_PREFIX = "spark.kubernetes.driver.label.";
+    public static final String KUBERNETES_SUBMISSION_WAIT_APP_COMPLETION =
+        "spark.kubernetes.submission.waitAppCompletion";
+    public static final String KUBERNETES_EXECUTOR_LABEL_PREFIX =
+        "spark.kubernetes.executor.label.";
     public static final String KUBERNETES_DRIVER_LABEL_PREFIX = "spark.kubernetes.driver.label.";
     public static final String KUBERNETES_DRA_ENABLED = "spark.dynamicAllocation.enabled";
     public static final String KUBERNETES_DRA_MAX_EXECUTORS =

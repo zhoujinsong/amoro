@@ -21,16 +21,18 @@ package org.apache.amoro.server.scheduler.inline;
 import org.apache.amoro.AmoroTable;
 import org.apache.amoro.TableFormat;
 import org.apache.amoro.TableRuntime;
+import org.apache.amoro.config.OptimizingConfig;
 import org.apache.amoro.config.TableConfiguration;
+import org.apache.amoro.optimizing.evaluation.MetadataBasedEvaluationEvent;
 import org.apache.amoro.optimizing.plan.AbstractOptimizingEvaluator;
 import org.apache.amoro.process.ProcessStatus;
 import org.apache.amoro.server.optimizing.OptimizingProcess;
+import org.apache.amoro.server.optimizing.OptimizingStatus;
 import org.apache.amoro.server.scheduler.PeriodicTableScheduler;
-import org.apache.amoro.server.table.DefaultOptimizingState;
 import org.apache.amoro.server.table.DefaultTableRuntime;
-import org.apache.amoro.server.table.PartitionManager;
 import org.apache.amoro.server.table.TableService;
 import org.apache.amoro.server.utils.IcebergTableUtil;
+import org.apache.amoro.shade.guava32.com.google.common.annotations.VisibleForTesting;
 import org.apache.amoro.shade.guava32.com.google.common.base.Preconditions;
 import org.apache.amoro.table.MixedTable;
 
@@ -63,35 +65,73 @@ public class TableRuntimeRefreshExecutor extends PeriodicTableScheduler {
   @Override
   protected long getNextExecutingTime(TableRuntime tableRuntime) {
     DefaultTableRuntime defaultTableRuntime = (DefaultTableRuntime) tableRuntime;
+
+    if (defaultTableRuntime.getOptimizingConfig().isRefreshTableAdaptiveEnabled(interval)) {
+      long newInterval = defaultTableRuntime.getLatestRefreshInterval();
+      if (newInterval > 0) {
+        return newInterval;
+      }
+    }
+
     return Math.min(
-        defaultTableRuntime.getOptimizingState().getOptimizingConfig().getMinorLeastInterval()
-            * 4L
-            / 5,
-        interval);
+        defaultTableRuntime.getOptimizingConfig().getMinorLeastInterval() * 4L / 5, interval);
   }
 
-  public AbstractOptimizingEvaluator tryEvaluatingPendingInput(
-      DefaultTableRuntime tableRuntime, MixedTable table) {
-    DefaultOptimizingState optimizingState = tableRuntime.getOptimizingState();
-    if (optimizingState.isOptimizingEnabled()
-        && !optimizingState.getOptimizingStatus().isProcessing()) {
+  private boolean tryEvaluatingPendingInput(DefaultTableRuntime tableRuntime, MixedTable table) {
+    OptimizingConfig optimizingConfig = tableRuntime.getOptimizingConfig();
+    boolean optimizingEnabled = optimizingConfig.isEnabled();
+    if (optimizingEnabled && tableRuntime.getOptimizingStatus().equals(OptimizingStatus.IDLE)) {
+      // Evaluate pending input and collect table summary when optimizing is enabled and idle
+      if (optimizingConfig.isMetadataBasedTriggerEnabled()
+          && !MetadataBasedEvaluationEvent.isEvaluatingNecessary(
+              optimizingConfig, table, tableRuntime.getLastPlanTime())) {
+        logger.debug(
+            "{} optimizing is not necessary due to metadata based trigger",
+            tableRuntime.getTableIdentifier());
+        // indicates no optimization demand now
+        return false;
+      }
+
       AbstractOptimizingEvaluator evaluator =
           IcebergTableUtil.createOptimizingEvaluator(tableRuntime, table, maxPendingPartitions);
-      if (evaluator.isNecessary()) {
+      boolean evaluatorIsNecessary = evaluator.isNecessary();
+      if (evaluatorIsNecessary) {
         AbstractOptimizingEvaluator.PendingInput pendingInput =
             evaluator.getOptimizingPendingInput();
         logger.debug(
             "{} optimizing is necessary and get pending input {}",
             tableRuntime.getTableIdentifier(),
             pendingInput);
-        optimizingState.setPendingInput(pendingInput);
+        tableRuntime.setPendingInput(pendingInput);
       } else {
-        optimizingState.optimizingNotNecessary();
+        tableRuntime.optimizingNotNecessary();
       }
-      optimizingState.setTableSummary(evaluator.getPendingInput());
-      return evaluator;
+
+      tableRuntime.setTableSummary(evaluator.getPendingInput());
+      return evaluatorIsNecessary;
+    } else if (!optimizingEnabled && optimizingConfig.isTableSummaryEnabled()) {
+      // Collect table summary metrics even when optimizing is disabled
+      logger.debug(
+          "{} collecting table summary (optimizing disabled, tableSummary enabled)",
+          tableRuntime.getTableIdentifier());
+      AbstractOptimizingEvaluator evaluator =
+          IcebergTableUtil.createOptimizingEvaluator(tableRuntime, table, maxPendingPartitions);
+      AbstractOptimizingEvaluator.PendingInput summary = evaluator.getPendingInput();
+      logger.debug("{} table summary collected: {}", tableRuntime.getTableIdentifier(), summary);
+      tableRuntime.setTableSummary(summary);
+      return false;
+    } else if (!optimizingEnabled) {
+      logger.debug(
+          "{} optimizing is not enabled, skip evaluating pending input",
+          tableRuntime.getTableIdentifier());
+      return false;
+    } else {
+      logger.debug(
+          "{} optimizing is processing or is in preparation", tableRuntime.getTableIdentifier());
+      // indicates optimization demand exists (preparation or processing),
+      // even though we don't trigger a new evaluation in this loop.
+      return true;
     }
-    return null;
   }
 
   @Override
@@ -101,10 +141,9 @@ public class TableRuntimeRefreshExecutor extends PeriodicTableScheduler {
     // After disabling self-optimizing, close the currently running optimizing process.
     if (originalConfig.getOptimizingConfig().isEnabled()
         && !tableRuntime.getTableConfiguration().getOptimizingConfig().isEnabled()) {
-      OptimizingProcess optimizingProcess =
-          defaultTableRuntime.getOptimizingState().getOptimizingProcess();
+      OptimizingProcess optimizingProcess = defaultTableRuntime.getOptimizingProcess();
       if (optimizingProcess != null && optimizingProcess.getStatus() == ProcessStatus.RUNNING) {
-        optimizingProcess.close();
+        optimizingProcess.close(false);
       }
     }
   }
@@ -122,29 +161,44 @@ public class TableRuntimeRefreshExecutor extends PeriodicTableScheduler {
       Preconditions.checkArgument(tableRuntime instanceof DefaultTableRuntime);
       DefaultTableRuntime defaultTableRuntime = (DefaultTableRuntime) tableRuntime;
 
-      DefaultOptimizingState optimizingState = defaultTableRuntime.getOptimizingState();
       table = loadTable(tableRuntime);
 
       // Lance tables go through a separate refresh path and do not participate in optimizing
       // evaluation
       if (TableFormat.LANCE.equals(table.format())) {
         isLanceTable = true;
-        executeLanceRefresh(defaultTableRuntime, optimizingState, table);
+        executeLanceRefresh(defaultTableRuntime, table);
         return;
       }
 
-      long lastOptimizedSnapshotId = optimizingState.getLastOptimizedSnapshotId();
-      long lastOptimizedChangeSnapshotId = optimizingState.getLastOptimizedChangeSnapshotId();
-      optimizingState.refresh(table);
+      long lastOptimizedSnapshotId = defaultTableRuntime.getLastOptimizedSnapshotId();
+      long lastOptimizedChangeSnapshotId = defaultTableRuntime.getLastOptimizedChangeSnapshotId();
+      defaultTableRuntime.refresh(table);
       MixedTable mixedTable = (MixedTable) table.originalTable();
-      if ((mixedTable.isKeyedTable()
-              && (lastOptimizedSnapshotId != optimizingState.getCurrentSnapshotId()
-                  || lastOptimizedChangeSnapshotId != optimizingState.getCurrentChangeSnapshotId()))
-          || (mixedTable.isUnkeyedTable()
-              && lastOptimizedSnapshotId != optimizingState.getCurrentSnapshotId())) {
-        AbstractOptimizingEvaluator evaluator =
-            tryEvaluatingPendingInput(defaultTableRuntime, mixedTable);
-        PartitionManager.refreshPartitions(table, tableRuntime, evaluator);
+      boolean snapshotChanged =
+          (mixedTable.isKeyedTable()
+                  && (lastOptimizedSnapshotId != defaultTableRuntime.getCurrentSnapshotId()
+                      || lastOptimizedChangeSnapshotId
+                          != defaultTableRuntime.getCurrentChangeSnapshotId()))
+              || (mixedTable.isUnkeyedTable()
+                  && lastOptimizedSnapshotId != defaultTableRuntime.getCurrentSnapshotId());
+      OptimizingConfig optimizingConfig = defaultTableRuntime.getOptimizingConfig();
+      boolean tableSummaryOnly =
+          !optimizingConfig.isEnabled() && optimizingConfig.isTableSummaryEnabled();
+      boolean hasOptimizingDemand = false;
+      if (snapshotChanged) {
+        hasOptimizingDemand = tryEvaluatingPendingInput(defaultTableRuntime, mixedTable);
+      } else {
+        logger.debug("{} optimizing is not necessary", defaultTableRuntime.getTableIdentifier());
+      }
+
+      // Update adaptive interval according to evaluated result.
+      // Skip adaptive interval for table-summary-only mode to maintain fixed collection interval.
+      if (!tableSummaryOnly
+          && defaultTableRuntime.getOptimizingConfig().isRefreshTableAdaptiveEnabled(interval)) {
+        defaultTableRuntime.setLatestEvaluatedNeedOptimizing(hasOptimizingDemand);
+        long newInterval = getAdaptiveExecutingInterval(defaultTableRuntime);
+        defaultTableRuntime.setLatestRefreshInterval(newInterval);
       }
     } catch (Throwable throwable) {
       logger.error("Refreshing table {} failed.", tableRuntime.getTableIdentifier(), throwable);
@@ -163,12 +217,9 @@ public class TableRuntimeRefreshExecutor extends PeriodicTableScheduler {
    * Refresh logic for Lance tables: refresh snapshots + build tableSummary by reading the
    * ManifestSummary via reflection.
    */
-  private void executeLanceRefresh(
-      DefaultTableRuntime tableRuntime,
-      DefaultOptimizingState optimizingState,
-      AmoroTable<?> table) {
+  private void executeLanceRefresh(DefaultTableRuntime tableRuntime, AmoroTable<?> table) {
     try {
-      optimizingState.refresh(table);
+      tableRuntime.refresh(table);
       // Read Lance Dataset statistics via reflection to avoid a direct dependency on the lance
       // module
       Object dataset = table.originalTable();
@@ -177,7 +228,7 @@ public class TableRuntimeRefreshExecutor extends PeriodicTableScheduler {
       if (dataset == null) {
         AbstractOptimizingEvaluator.PendingInput emptySummary =
             AbstractOptimizingEvaluator.PendingInput.ofLance(0, 0L, 0L, 0, 0L, 0L);
-        optimizingState.setTableSummary(emptySummary);
+        tableRuntime.setTableSummary(emptySummary);
         logger.debug(
             "Refreshed Lance table {} summary with empty placeholder (originalTable is null)",
             tableRuntime.getTableIdentifier());
@@ -205,7 +256,7 @@ public class TableRuntimeRefreshExecutor extends PeriodicTableScheduler {
               (int) totalDeletionFiles,
               totalDataFileRows,
               totalDeletionFileRows);
-      optimizingState.setTableSummary(tableSummary);
+      tableRuntime.setTableSummary(tableSummary);
       logger.debug(
           "Refreshed Lance table {} summary: dataFiles={}, deletionFiles={}, fileSize={},"
               + " dataRows={}, deletionRows={}, totalRows={}",
@@ -243,5 +294,109 @@ public class TableRuntimeRefreshExecutor extends PeriodicTableScheduler {
     } catch (Exception e) {
       logger.warn("Failed to close Lance dataset for {}", table.id(), e);
     }
+  }
+
+  /**
+   * Calculate adaptive execution interval based on table optimization status.
+   *
+   * <p>Uses AIMD (Additive Increase Multiplicative Decrease) algorithm inspired by TCP congestion
+   * control:
+   *
+   * <ul>
+   *   <li>If table does not need to be optimized: additive increase - gradually extend interval to
+   *       reduce resource consumption
+   *   <li>If table needs optimization: multiplicative decrease - rapidly reduce interval for quick
+   *       response
+   * </ul>
+   *
+   * <p>Interval is bounded by [interval_min, interval_max] and kept in memory only (resets to
+   * interval_min on restart).
+   *
+   * @param tableRuntime The table runtime information containing current status and configuration
+   * @return The next execution interval in milliseconds
+   */
+  @VisibleForTesting
+  public long getAdaptiveExecutingInterval(DefaultTableRuntime tableRuntime) {
+    final long minInterval = interval;
+    final long maxInterval =
+        tableRuntime.getOptimizingConfig().getRefreshTableAdaptiveMaxIntervalMs();
+    long currentInterval = tableRuntime.getLatestRefreshInterval();
+
+    // Initialize interval on first run or after restart
+    if (currentInterval == 0) {
+      currentInterval = minInterval;
+    }
+
+    // Determine whether table needs optimization
+    boolean needOptimizing = tableRuntime.getLatestEvaluatedNeedOptimizing();
+
+    long nextInterval;
+    if (needOptimizing) {
+      nextInterval = decreaseInterval(currentInterval, minInterval);
+      logger.debug(
+          "Table {} needs optimization, decreasing interval from {}ms to {}ms",
+          tableRuntime.getTableIdentifier(),
+          currentInterval,
+          nextInterval);
+    } else {
+      nextInterval = increaseInterval(tableRuntime, currentInterval, maxInterval);
+      logger.debug(
+          "Table {} does not need optimization, increasing interval from {}ms to {}ms",
+          tableRuntime.getTableIdentifier(),
+          currentInterval,
+          nextInterval);
+    }
+
+    return nextInterval;
+  }
+
+  /**
+   * Decrease interval when table needs optimization.
+   *
+   * <p>Uses multiplicative decrease (halving) inspired by TCP Fast Recovery algorithm for rapid
+   * response to table health issues.
+   *
+   * @param currentInterval Current refresh interval in milliseconds
+   * @param minInterval Minimum allowed interval in milliseconds
+   * @return New interval after decrease.
+   */
+  private long decreaseInterval(long currentInterval, long minInterval) {
+    long newInterval = currentInterval / 2;
+    long boundedInterval = Math.max(newInterval, minInterval);
+    if (newInterval < minInterval) {
+      logger.debug(
+          "Interval reached minimum boundary: attempted {}ms, capped at {}ms",
+          newInterval,
+          minInterval);
+    }
+
+    return boundedInterval;
+  }
+
+  /**
+   * Increase interval when table does not need optimization.
+   *
+   * <p>Uses additive increase inspired by TCP Congestion Avoidance algorithm for gradual and stable
+   * growth.
+   *
+   * @param tableRuntime The table runtime information containing configuration
+   * @param currentInterval Current refresh interval in milliseconds
+   * @param maxInterval Maximum allowed interval in milliseconds
+   * @return New interval after increase.
+   */
+  private long increaseInterval(
+      DefaultTableRuntime tableRuntime, long currentInterval, long maxInterval) {
+    long step = tableRuntime.getOptimizingConfig().getRefreshTableAdaptiveIncreaseStepMs();
+    long newInterval = currentInterval + step;
+    long boundedInterval = Math.min(newInterval, maxInterval);
+    if (newInterval > maxInterval) {
+      logger.debug(
+          "Interval reached maximum boundary: currentInterval is {}ms, attempted {}ms, capped at {}ms",
+          currentInterval,
+          newInterval,
+          maxInterval);
+    }
+
+    return boundedInterval;
   }
 }
