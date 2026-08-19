@@ -85,32 +85,28 @@
         <dependency>
             <groupId>org.apache.arrow</groupId>
             <artifactId>arrow-vector</artifactId>
-            <version>15.0.0</version>
         </dependency>
         <dependency>
             <groupId>org.apache.arrow</groupId>
             <artifactId>arrow-memory-netty</artifactId>
-            <version>15.0.0</version>
         </dependency>
         <dependency>
             <groupId>org.apache.arrow</groupId>
             <artifactId>arrow-c-data</artifactId>
-            <version>15.0.0</version>
         </dependency>
 
         <!-- Netty dependencies for Arrow memory -->
         <dependency>
             <groupId>io.netty</groupId>
             <artifactId>netty-buffer</artifactId>
-            <version>4.1.100.Final</version>
         </dependency>
         <dependency>
             <groupId>io.netty</groupId>
             <artifactId>netty-common</artifactId>
-            <version>4.1.100.Final</version>
+            <version>${netty.version}</version>
         </dependency>
 
-        <!-- COS 存储依赖，用于 COS 集成测试时 HMS 识别 cosn:// 协议 -->
+        <!-- COS 存储依赖，用于 HMS 识别 cosn:// 协议 -->
         <dependency>
             <groupId>com.qcloud.cos</groupId>
             <artifactId>hadoop-cos</artifactId>
