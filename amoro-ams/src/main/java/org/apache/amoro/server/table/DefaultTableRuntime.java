@@ -19,6 +19,7 @@
 package org.apache.amoro.server.table;
 
 import org.apache.amoro.AmoroTable;
+import org.apache.amoro.TableFormat;
 import org.apache.amoro.api.BlockableOperation;
 import org.apache.amoro.config.OptimizingConfig;
 import org.apache.amoro.config.TableConfiguration;
@@ -484,6 +485,9 @@ public class DefaultTableRuntime extends AbstractTableRuntime {
   }
 
   private boolean refreshSnapshots(AmoroTable<?> amoroTable, TableRuntimeOptimizingState state) {
+    if (TableFormat.LANCE.equals(amoroTable.format())) {
+      return refreshLanceSnapshots(amoroTable, state);
+    }
     MixedTable table = (MixedTable) amoroTable.originalTable();
     tableSummaryMetrics.refreshSnapshots(table);
     long lastSnapshotId = state.getCurrentSnapshotId();
@@ -515,6 +519,43 @@ public class DefaultTableRuntime extends AbstractTableRuntime {
         state.setCurrentSnapshotId(currentSnapshotId);
         return true;
       }
+    }
+    return false;
+  }
+
+  /**
+   * Snapshot refresh logic for Lance tables, using the Lance version id as the snapshot id.
+   *
+   * <p>The Lance Dataset API is accessed via reflection to avoid a compile-time dependency on the
+   * lance module (amoro-format-lance), which is not visible from amoro-ams.
+   *
+   * @param amoroTable Lance table
+   * @param state optimizing state to update
+   * @return whether there is a version change
+   */
+  private boolean refreshLanceSnapshots(
+      AmoroTable<?> amoroTable, TableRuntimeOptimizingState state) {
+    try {
+      Object dataset = amoroTable.originalTable();
+      // Empty Lance table (registered in HMS but dataset not yet created):
+      // skip snapshot refresh to avoid reflective NPE
+      if (dataset == null) {
+        LOG.debug(
+            "Skip refreshing snapshots for empty Lance table {} (originalTable is null)",
+            getTableIdentifier());
+        return false;
+      }
+      // Reflectively invoke Lance Dataset's getVersion().getId() to obtain the version id
+      Object version = dataset.getClass().getMethod("getVersion").invoke(dataset);
+      long versionId = (long) version.getClass().getMethod("getId").invoke(version);
+      long lastSnapshotId = state.getCurrentSnapshotId();
+      if (versionId != lastSnapshotId) {
+        LOG.debug("Refreshing Lance table {} with version id {}", getTableIdentifier(), versionId);
+        state.setCurrentSnapshotId(versionId);
+        return true;
+      }
+    } catch (Exception e) {
+      LOG.warn("Failed to refresh Lance table {} snapshots", getTableIdentifier(), e);
     }
     return false;
   }

@@ -46,7 +46,7 @@ public class TestMetricManagerSkipZeroCounters {
   private static final String KEY = "skip-zero-counters";
 
   private static PluginConfiguration prom(Map<String, String> props) {
-    return new PluginConfiguration(NAME_PROM, true, props);
+    return new PluginConfiguration(NAME_PROM, true, 0, props);
   }
 
   /** T3.6 — global true is propagated when the local key is absent. */
@@ -93,7 +93,7 @@ public class TestMetricManagerSkipZeroCounters {
   public void testOtherReporterIsUntouched() {
     Map<String, String> props = new HashMap<>();
     props.put("foo", "bar");
-    PluginConfiguration other = new PluginConfiguration(NAME_OTHER, true, props);
+    PluginConfiguration other = new PluginConfiguration(NAME_OTHER, true, 0, props);
 
     List<PluginConfiguration> merged =
         MetricManager.mergeGlobalSkipZeroCounters(Collections.singletonList(other), true);

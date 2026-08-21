@@ -21,7 +21,6 @@ package org.apache.amoro.formats.lance;
 import org.apache.amoro.AmoroTable;
 import org.apache.amoro.TableFormat;
 import org.apache.amoro.process.ProcessStatus;
-import org.apache.amoro.shade.guava32.com.google.common.collect.Maps;
 import org.apache.amoro.table.descriptor.AMSColumnInfo;
 import org.apache.amoro.table.descriptor.AmoroSnapshotsOfTable;
 import org.apache.amoro.table.descriptor.ConsumerInfo;
@@ -55,6 +54,8 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.stream.Collectors;
 
@@ -207,56 +208,32 @@ public class LanceTableDescriptor implements FormatTableDescriptor {
     }
     Dataset dataset = getDataset(amoroTable);
     try {
-      List<AmoroSnapshotsOfTable> snapshots = new ArrayList<>();
-
       List<Version> versions = dataset.listVersions();
-      for (Version version : versions) {
-        ManifestSummary summary = version.getManifestSummary();
 
-        Map<String, String> versionSummary = new HashMap<>();
-        versionSummary.put(SUMMARY_VERSION, String.valueOf(version.getId()));
-        versionSummary.put(SUMMARY_TOTAL_ROWS, String.valueOf(summary.getTotalRows()));
-        versionSummary.put(SUMMARY_TOTAL_DATA_FILES, String.valueOf(summary.getTotalDataFiles()));
-        versionSummary.put(SUMMARY_TOTAL_FILES_SIZE, String.valueOf(summary.getTotalFilesSize()));
-        versionSummary.put(SUMMARY_TOTAL_FRAGMENTS, String.valueOf(summary.getTotalFragments()));
-        versionSummary.put(
-            SUMMARY_TOTAL_DELETION_FILES, String.valueOf(summary.getTotalDeletionFiles()));
-        versionSummary.put(
-            SUMMARY_TOTAL_DELETION_FILE_ROWS, String.valueOf(summary.getTotalDeletionFileRows()));
-
-        // Convert ZonedDateTime to epoch millis
-        long commitTime =
-            version.getDataTime() != null ? version.getDataTime().toInstant().toEpochMilli() : 0L;
-
-        // Total file count = data files + deletion files
-        long totalFileCount = summary.getTotalDataFiles() + summary.getTotalDeletionFiles();
-
-        AmoroSnapshotsOfTable snapshot =
-            new AmoroSnapshotsOfTable(
-                String.valueOf(version.getId()),
-                (int) totalFileCount,
-                summary.getTotalFilesSize(),
-                summary.getTotalRows(),
-                commitTime,
-                OPERATION_TYPE_APPEND,
-                STORAGE_TYPE_TCLAKE,
-                versionSummary);
-
-        Map<String, String> recordsSummaryForChart = new HashMap<>();
-        recordsSummaryForChart.put(CHART_TOTAL_RECORDS, String.valueOf(summary.getTotalRows()));
-        recordsSummaryForChart.put(
-            CHART_TOTAL_DELETE_RECORDS, String.valueOf(summary.getTotalDeletionFileRows()));
-        snapshot.setRecordsSummaryForChart(recordsSummaryForChart);
-
-        Map<String, String> filesSummaryForChart = new HashMap<>();
-        filesSummaryForChart.put(CHART_DATA_FILES, String.valueOf(summary.getTotalDataFiles()));
-        filesSummaryForChart.put(
-            CHART_DELETE_FILES, String.valueOf(summary.getTotalDeletionFiles()));
-        filesSummaryForChart.put(CHART_TOTAL_FILES, String.valueOf(totalFileCount));
-        snapshot.setFilesSummaryForChart(filesSummaryForChart);
-
-        snapshots.add(snapshot);
+      List<AmoroSnapshotsOfTable> snapshots;
+      if (executor == null) {
+        snapshots = new ArrayList<>(versions.size());
+        for (Version version : versions) {
+          snapshots.add(buildSnapshot(version));
+        }
+      } else {
+        List<CompletableFuture<AmoroSnapshotsOfTable>> futures = new ArrayList<>(versions.size());
+        for (Version version : versions) {
+          futures.add(CompletableFuture.supplyAsync(() -> buildSnapshot(version), executor));
+        }
+        snapshots = new ArrayList<>(versions.size());
+        for (CompletableFuture<AmoroSnapshotsOfTable> future : futures) {
+          try {
+            snapshots.add(future.get());
+          } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new RuntimeException("Interrupted while loading Lance snapshots", e);
+          } catch (ExecutionException e) {
+            throw new RuntimeException("Failed to load Lance snapshot", e.getCause());
+          }
+        }
       }
+
       LOG.info(
           "getSnapshots cost: table={}, snapshots={}, elapsed={}ms",
           amoroTable.id(),
@@ -266,6 +243,54 @@ public class LanceTableDescriptor implements FormatTableDescriptor {
     } finally {
       closeDataset(dataset);
     }
+  }
+
+  /** Build a single snapshot entry from a Lance version, keeping the current summary fields. */
+  private AmoroSnapshotsOfTable buildSnapshot(Version version) {
+    ManifestSummary summary = version.getManifestSummary();
+
+    Map<String, String> versionSummary = new HashMap<>();
+    versionSummary.put(SUMMARY_VERSION, String.valueOf(version.getId()));
+    versionSummary.put(SUMMARY_TOTAL_ROWS, String.valueOf(summary.getTotalRows()));
+    versionSummary.put(SUMMARY_TOTAL_DATA_FILES, String.valueOf(summary.getTotalDataFiles()));
+    versionSummary.put(SUMMARY_TOTAL_FILES_SIZE, String.valueOf(summary.getTotalFilesSize()));
+    versionSummary.put(SUMMARY_TOTAL_FRAGMENTS, String.valueOf(summary.getTotalFragments()));
+    versionSummary.put(
+        SUMMARY_TOTAL_DELETION_FILES, String.valueOf(summary.getTotalDeletionFiles()));
+    versionSummary.put(
+        SUMMARY_TOTAL_DELETION_FILE_ROWS, String.valueOf(summary.getTotalDeletionFileRows()));
+
+    // Convert ZonedDateTime to epoch millis
+    long commitTime =
+        version.getDataTime() != null ? version.getDataTime().toInstant().toEpochMilli() : 0L;
+
+    // Total file count = data files + deletion files
+    long totalFileCount = summary.getTotalDataFiles() + summary.getTotalDeletionFiles();
+
+    AmoroSnapshotsOfTable snapshot =
+        new AmoroSnapshotsOfTable(
+            String.valueOf(version.getId()),
+            (int) totalFileCount,
+            summary.getTotalFilesSize(),
+            summary.getTotalRows(),
+            commitTime,
+            OPERATION_TYPE_APPEND,
+            STORAGE_TYPE_TCLAKE,
+            versionSummary);
+
+    Map<String, String> recordsSummaryForChart = new HashMap<>();
+    recordsSummaryForChart.put(CHART_TOTAL_RECORDS, String.valueOf(summary.getTotalRows()));
+    recordsSummaryForChart.put(
+        CHART_TOTAL_DELETE_RECORDS, String.valueOf(summary.getTotalDeletionFileRows()));
+    snapshot.setRecordsSummaryForChart(recordsSummaryForChart);
+
+    Map<String, String> filesSummaryForChart = new HashMap<>();
+    filesSummaryForChart.put(CHART_DATA_FILES, String.valueOf(summary.getTotalDataFiles()));
+    filesSummaryForChart.put(CHART_DELETE_FILES, String.valueOf(summary.getTotalDeletionFiles()));
+    filesSummaryForChart.put(CHART_TOTAL_FILES, String.valueOf(totalFileCount));
+    snapshot.setFilesSummaryForChart(filesSummaryForChart);
+
+    return snapshot;
   }
 
   @Override
@@ -402,20 +427,21 @@ public class LanceTableDescriptor implements FormatTableDescriptor {
 
   @Override
   public Map<String, String> getTableOptimizingTypes(AmoroTable<?> amoroTable) {
-    Map<String, String> types = Maps.newHashMap();
-    types.put(OPTIMIZING_TYPE_COMPACTION_KEY, OPTIMIZING_TYPE_COMPACTION_VALUE);
-    return types;
+    // Lance does not participate in file compaction or any self-optimizing process
+    return Collections.emptyMap();
   }
 
   @Override
   public List<String> getProcessTypesByCategory(String processCategory) {
-    return null;
+    // Not supported for Lance; return an empty list instead of null to keep callers safe
+    return Collections.emptyList();
   }
 
   @Override
   public List<OptimizingTaskInfo> getOptimizingTaskInfos(
       AmoroTable<?> amoroTable, String processId) {
-    return null;
+    // Not supported for Lance; return an empty list instead of null to keep callers safe
+    return Collections.emptyList();
   }
 
   @Override

@@ -74,7 +74,7 @@ public class LanceCatalogFactory implements FormatCatalogFactory {
 
     // A REST-based Lance namespace is used for "rest" / "custom" catalogs (the Gravitino/TCLake
     // shared-catalog scenario), so Iceberg-REST + Lance-REST can live in one catalog without
-    // touching the Iceberg side. hadoop/hive keep their directory/HMS namespaces.
+    // touching the Iceberg side. filesystem/hadoop/hive keep their directory/HMS namespaces.
     if (isRestMetastore(metastoreType)) {
       Map<String, String> lanceRestProperties = buildLanceRestProperties(properties);
       LanceNamespace namespace = LanceNamespace.connect("rest", lanceRestProperties, allocator);
@@ -88,7 +88,8 @@ public class LanceCatalogFactory implements FormatCatalogFactory {
           Hive3NamespaceConfig.ROOT, LanceProperties.normalizeRootUrl(warehouse));
     }
 
-    if (CatalogMetaProperties.CATALOG_TYPE_HADOOP.equalsIgnoreCase(metastoreType)) {
+    if (CatalogMetaProperties.CATALOG_TYPE_FILESYSTEM.equalsIgnoreCase(metastoreType)
+        || CatalogMetaProperties.CATALOG_TYPE_HADOOP.equalsIgnoreCase(metastoreType)) {
       LanceNamespace namespace = LanceNamespace.connect("dir", lanceCatalogProperties, allocator);
       return new LanceDirectoryCatalog(namespace, lanceCatalogProperties, allocator);
     } else if (CatalogMetaProperties.CATALOG_TYPE_HIVE.equalsIgnoreCase(metastoreType)) {
