@@ -39,6 +39,7 @@ import org.apache.amoro.table.ChangeTable;
 import org.apache.amoro.table.KeyedTable;
 import org.apache.amoro.table.MixedTable;
 import org.apache.amoro.table.UnkeyedTable;
+import org.apache.amoro.table.TableProperties;
 import org.apache.amoro.utils.MixedTableUtil;
 import org.apache.amoro.utils.TablePropertyUtil;
 import org.apache.commons.collections.CollectionUtils;
@@ -380,7 +381,17 @@ public class MixedTableMaintainer implements TableMaintainer {
     @Override
     @VisibleForTesting
     public void expireSnapshots(long mustOlderThan, int minCount) {
-      expireFiles(mustOlderThan);
+      StructLikeMap<Long> optimizedSequences = mixedTable.isKeyedTable()
+          ? MixedTableUtil.readOptimizedSequence(mixedTable.asKeyedTable())
+          : null;
+      expireFiles(mustOlderThan, null, entry -> isOptimizedChangeFile(entry, optimizedSequences));
+      
+      // TTL change-log branch: delete expired files directly
+      if (MixedTableUtil.needChangeLogs(mixedTable)) {
+        String changeBranch = mixedTable.properties().get(TableProperties.MIXED_FORMAT_CHANGE_LOG_BRANCH);
+        expireFiles(mustOlderThan, changeBranch, entry -> true);
+      }
+      
       super.expireSnapshots(mustOlderThan, minCount);
     }
 
@@ -390,7 +401,20 @@ public class MixedTableMaintainer implements TableMaintainer {
         return Maps.newHashMap();
       }
       long now = System.currentTimeMillis();
-      expireFiles(now - getSnapshotsKeepTime());
+      long ttlPoint = now - getSnapshotsKeepTime();
+      
+      // TTL main branch: only delete change files that have been optimized to base
+      StructLikeMap<Long> optimizedSequences = mixedTable.isKeyedTable()
+          ? MixedTableUtil.readOptimizedSequence(mixedTable.asKeyedTable())
+          : null;
+      expireFiles(ttlPoint, null, entry -> isOptimizedChangeFile(entry, optimizedSequences));
+      
+      // TTL change-log branch: delete expired files directly (no optimizedSequence check)
+      if (MixedTableUtil.needChangeLogs(mixedTable)) {
+        String changeBranch = mixedTable.properties().get(TableProperties.MIXED_FORMAT_CHANGE_LOG_BRANCH);
+        expireFiles(ttlPoint, changeBranch, entry -> true);
+      }
+      
       int cleaned =
           expireSnapshots(
               getMustOlderThan(now),
@@ -405,123 +429,130 @@ public class MixedTableMaintainer implements TableMaintainer {
 
     private long getMustOlderThan(long now) {
       return min(
-          // The change data ttl time
           now - getSnapshotsKeepTime(),
-          // The latest flink committed snapshot should not be expired for recovering flink job
           fetchLatestFlinkCommittedSnapshotTime(table));
     }
 
+    /**
+     * Expire change files on the main branch older than ttlPoint.
+     * Only files that have been optimized to base are deleted.
+     */
+    @VisibleForTesting
     public void expireFiles(long ttlPoint) {
-      List<IcebergFileEntry> expiredDataFileEntries = getExpiredDataFileEntries(ttlPoint);
-      deleteChangeFile(expiredDataFileEntries);
+      StructLikeMap<Long> optimizedSequences = mixedTable.isKeyedTable()
+          ? MixedTableUtil.readOptimizedSequence(mixedTable.asKeyedTable())
+          : null;
+      expireFiles(ttlPoint, null, entry -> isOptimizedChangeFile(entry, optimizedSequences));
     }
 
-    private List<IcebergFileEntry> getExpiredDataFileEntries(long ttlPoint) {
-      TableEntriesScan entriesScan =
-          TableEntriesScan.builder(unkeyedTable).includeFileContent(FileContent.DATA).build();
-      List<IcebergFileEntry> changeTTLFileEntries = new ArrayList<>();
+    /**
+     * Scan and delete expired data files on a branch.
+     *
+     * @param ttlPoint  files belonging to snapshots older than this timestamp are candidates
+     * @param branchName  target branch, null for main branch
+     * @param fileFilter  additional filter to decide which expired files to delete
+     */
+    private void expireFiles(long ttlPoint, String branchName,
+        java.util.function.Predicate<IcebergFileEntry> fileFilter) {
+      List<IcebergFileEntry> expiredEntries = getExpiredDataFileEntries(ttlPoint, branchName);
+      if (CollectionUtils.isEmpty(expiredEntries)) {
+        return;
+      }
+      List<DataFile> filesToDelete = expiredEntries.stream()
+          .filter(fileFilter)
+          .map(entry -> (DataFile) entry.getFile())
+          .collect(Collectors.toList());
+      deleteFilesOnBranch(filesToDelete, branchName);
+    }
+
+    /**
+     * Check if a change file has been optimized to base table and can be safely deleted.
+     * Main branch only — change-log branch files don't need this check.
+     *
+     * @param entry the file entry to check
+     * @param optimizedSequences  pre-loaded optimized sequence map (read once, not per-entry)
+     */
+    private boolean isOptimizedChangeFile(IcebergFileEntry entry, StructLikeMap<Long> optimizedSequences) {
+      if (MapUtils.isEmpty(optimizedSequences)) {
+        return false;
+      }
+      KeyedTable keyedTable = mixedTable.asKeyedTable();
+      Long optimizedSequence;
+      if (keyedTable.spec().isUnpartitioned()) {
+        optimizedSequence = optimizedSequences.get(TablePropertyUtil.EMPTY_STRUCT);
+      } else {
+        optimizedSequence = optimizedSequences.get(entry.getFile().partition());
+      }
+      if (optimizedSequence == null) {
+        return false;
+      }
+      return FileNameRules.parseChangeTransactionId(
+              entry.getFile().path().toString(), entry.getSequenceNumber())
+          <= optimizedSequence;
+    }
+
+    private List<IcebergFileEntry> getExpiredDataFileEntries(long ttlPoint, String branchName) {
+      TableEntriesScan.Builder scanBuilder =
+          TableEntriesScan.builder(unkeyedTable).includeFileContent(FileContent.DATA);
+      if (branchName != null) {
+        Snapshot branchSnapshot = unkeyedTable.snapshot(branchName);
+        if (branchSnapshot == null) {
+          LOG.warn("Branch {} not found on table {}", branchName, unkeyedTable.name());
+          return new ArrayList<>();
+        }
+        scanBuilder.useSnapshot(branchSnapshot.snapshotId());
+      }
+      TableEntriesScan entriesScan = scanBuilder.build();
+      List<IcebergFileEntry> expiredFileEntries = new ArrayList<>();
 
       try (CloseableIterable<IcebergFileEntry> entries = entriesScan.entries()) {
         entries.forEach(
             entry -> {
               Snapshot snapshot = unkeyedTable.snapshot(entry.getSnapshotId());
               if (snapshot == null || snapshot.timestampMillis() < ttlPoint) {
-                changeTTLFileEntries.add(entry);
+                expiredFileEntries.add(entry);
               }
             });
       } catch (IOException e) {
         throw new UncheckedIOException("Failed to close manifest entry scan of " + table.name(), e);
       }
-      return changeTTLFileEntries;
+      return expiredFileEntries;
     }
 
-    private void deleteChangeFile(List<IcebergFileEntry> expiredDataFileEntries) {
-      KeyedTable keyedTable = mixedTable.asKeyedTable();
-      if (CollectionUtils.isEmpty(expiredDataFileEntries)) {
+    /**
+     * Batch delete files on a specific branch (or main branch if branchName is null).
+     * Splits into batches of {@value #DATA_FILE_LIST_SPLIT} to avoid oversized commit metadata.
+     */
+    private void deleteFilesOnBranch(List<DataFile> files, String branchName) {
+      if (CollectionUtils.isEmpty(files)) {
         return;
       }
-
-      StructLikeMap<Long> optimizedSequences = MixedTableUtil.readOptimizedSequence(keyedTable);
-      if (MapUtils.isEmpty(optimizedSequences)) {
-        LOG.info("table {} not contains max transaction id", keyedTable.id());
-        return;
-      }
-
-      Map<String, List<IcebergFileEntry>> partitionDataFileMap =
-          expiredDataFileEntries.stream()
-              .collect(
-                  Collectors.groupingBy(
-                      entry -> keyedTable.spec().partitionToPath(entry.getFile().partition()),
-                      Collectors.toList()));
-
-      List<DataFile> changeDeleteFiles = new ArrayList<>();
-      if (keyedTable.spec().isUnpartitioned()) {
-        List<IcebergFileEntry> partitionDataFiles =
-            partitionDataFileMap.get(
-                keyedTable
-                    .spec()
-                    .partitionToPath(expiredDataFileEntries.get(0).getFile().partition()));
-
-        Long optimizedSequence = optimizedSequences.get(TablePropertyUtil.EMPTY_STRUCT);
-        if (optimizedSequence != null && CollectionUtils.isNotEmpty(partitionDataFiles)) {
-          changeDeleteFiles.addAll(
-              partitionDataFiles.stream()
-                  .filter(
-                      entry ->
-                          FileNameRules.parseChangeTransactionId(
-                                  entry.getFile().path().toString(), entry.getSequenceNumber())
-                              <= optimizedSequence)
-                  .map(entry -> (DataFile) entry.getFile())
-                  .collect(Collectors.toList()));
-        }
-      } else {
-        optimizedSequences.forEach(
-            (key, value) -> {
-              List<IcebergFileEntry> partitionDataFiles =
-                  partitionDataFileMap.get(keyedTable.spec().partitionToPath(key));
-
-              if (CollectionUtils.isNotEmpty(partitionDataFiles)) {
-                changeDeleteFiles.addAll(
-                    partitionDataFiles.stream()
-                        .filter(
-                            entry ->
-                                FileNameRules.parseChangeTransactionId(
-                                        entry.getFile().path().toString(),
-                                        entry.getSequenceNumber())
-                                    <= value)
-                        .map(entry -> (DataFile) entry.getFile())
-                        .collect(Collectors.toList()));
-              }
-            });
-      }
-      tryClearChangeFiles(changeDeleteFiles);
-    }
-
-    private void tryClearChangeFiles(List<DataFile> changeFiles) {
-      if (CollectionUtils.isEmpty(changeFiles)) {
-        return;
-      }
+      String target = branchName != null ? "branch " + branchName : "main branch";
       try {
         for (int startIndex = 0;
-            startIndex < changeFiles.size();
+            startIndex < files.size();
             startIndex += DATA_FILE_LIST_SPLIT) {
-          int end = Math.min(startIndex + DATA_FILE_LIST_SPLIT, changeFiles.size());
-          List<DataFile> tableFiles = changeFiles.subList(startIndex, end);
-          LOG.info("{} delete {} change files", unkeyedTable.name(), tableFiles.size());
-          if (!tableFiles.isEmpty()) {
-            DeleteFiles changeDelete = unkeyedTable.newDelete();
-            tableFiles.forEach(changeDelete::deleteFile);
-            changeDelete.commit();
+          int end = Math.min(startIndex + DATA_FILE_LIST_SPLIT, files.size());
+          List<DataFile> batch = files.subList(startIndex, end);
+          LOG.info("{} delete {} files on {}", unkeyedTable.name(), batch.size(), target);
+          if (!batch.isEmpty()) {
+            DeleteFiles delete = unkeyedTable.newDelete();
+            if (branchName != null) {
+              delete = delete.toBranch(branchName);
+            }
+            batch.forEach(delete::deleteFile);
+            delete.commit();
           }
           LOG.info(
-              "{} change committed, delete {} files, complete {}/{}",
+              "{} committed, delete {} files on {}, complete {}/{}",
               unkeyedTable.name(),
-              tableFiles.size(),
+              batch.size(),
+              target,
               end,
-              changeFiles.size());
+              files.size());
         }
       } catch (Throwable t) {
-        LOG.error("{} failed to delete change files, ignore", unkeyedTable.name(), t);
+        LOG.error("{} failed to delete files on {}, ignore", unkeyedTable.name(), target, t);
       }
     }
   }
