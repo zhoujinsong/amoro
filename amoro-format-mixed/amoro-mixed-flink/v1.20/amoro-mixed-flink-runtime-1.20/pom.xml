@@ -32,7 +32,7 @@
 
     <properties>
         <flink.version>1.20.3</flink.version>
-        <flink-kafka.version>3.3.0-1.20</flink-kafka.version>
+        <flink-kafka.version>3.4.0-1.20</flink-kafka.version>
     </properties>
 
     <dependencies>
@@ -87,6 +87,7 @@
                                         <exclude>META-INF/versions/**</exclude>
                                     </excludes>
                                 </filter>
+<<<<<<< HEAD
                                 <filter combine.children="append">
                                     <artifact>org.apache.flink:flink-connector-kafka</artifact>
                                     <excludes>
@@ -100,6 +101,8 @@
                                         <exclude>META-INF/services/org.apache.flink.table.factories.TableFactory</exclude>
                                     </excludes>
                                 </filter>
+=======
+>>>>>>> master
                             </filters>
                             <createDependencyReducedPom>false</createDependencyReducedPom>
                             <artifactSet>
@@ -126,6 +129,10 @@
                                     <include>com.github.luben:*</include>
                                 </includes>
                             </artifactSet>
+<<<<<<< HEAD
+=======
+
+>>>>>>> master
                             <relocations>
                                 <relocation>
                                     <pattern>org.apache.iceberg</pattern>
