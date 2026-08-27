@@ -132,12 +132,18 @@ public class OptimizerExecutor extends AbstractOptimizerOperator {
 
         OptimizingTask ackTask = null;
         OptimizingTaskResult result = null;
+        long pollStart = System.currentTimeMillis();
+        long pollCost = 0L;
+        long execCost = 0L;
         try {
           OptimizingTask task = pollTask(amsUrl);
+          pollCost = System.currentTimeMillis() - pollStart;
           if (task != null && ackTask(amsUrl, task)) {
             ackTask = task;
             hasTask = true;
+            long execStart = System.currentTimeMillis();
             result = executeTask(task);
+            execCost = System.currentTimeMillis() - execStart;
           }
         } catch (Throwable t) {
           if (ackTask != null) {
@@ -159,7 +165,18 @@ public class OptimizerExecutor extends AbstractOptimizerOperator {
             // every completion passes through here, including error results built by executor
             // subclasses (e.g. SparkOptimizerExecutor), so the attempt id is echoed exactly once
             echoTaskAttemptId(ackTask, result);
+            long completeStart = System.currentTimeMillis();
             completeTask(amsUrl, result);
+            long completeCost = System.currentTimeMillis() - completeStart;
+            LOG.info(
+                "Optimizer executor[{}] task[{}] round done, poll={}ms exec={}ms complete={}ms "
+                    + "total={}ms",
+                threadId,
+                ackTask.getTaskId(),
+                pollCost,
+                execCost,
+                completeCost,
+                System.currentTimeMillis() - pollStart);
           }
         }
       }
@@ -214,23 +231,36 @@ public class OptimizerExecutor extends AbstractOptimizerOperator {
 
   private OptimizingTask pollTask(String amsUrl) {
     OptimizingTask task = null;
+    long pollStart = System.currentTimeMillis();
     try {
       task = callAuthenticatedAms(amsUrl, (client, token) -> client.pollTask(token, threadId));
       if (task != null) {
         LOG.info(
-            "Optimizer executor[{}] polled task[{}] from AMS {}",
+            "Optimizer executor[{}] polled task[{}] from AMS {}, cost {} ms",
             threadId,
             task.getTaskId(),
-            amsUrl);
+            amsUrl,
+            System.currentTimeMillis() - pollStart);
+      } else {
+        LOG.info(
+            "Optimizer executor[{}] polled no task from AMS {}, cost {} ms",
+            threadId,
+            amsUrl,
+            System.currentTimeMillis() - pollStart);
       }
     } catch (TException exception) {
       LOG.error(
-          "Optimizer executor[{}] polled task from AMS {} failed", threadId, amsUrl, exception);
+          "Optimizer executor[{}] polled task from AMS {} failed and cost {} ms",
+          threadId,
+          amsUrl,
+          System.currentTimeMillis() - pollStart,
+          exception);
     }
     return task;
   }
 
   private boolean ackTask(String amsUrl, OptimizingTask task) {
+    long ackStart = System.currentTimeMillis();
     try {
       callAuthenticatedAms(
           amsUrl,
@@ -239,17 +269,19 @@ public class OptimizerExecutor extends AbstractOptimizerOperator {
             return null;
           });
       LOG.info(
-          "Optimizer executor[{}] acknowledged task[{}] to AMS {}",
-          threadId,
-          task.getTaskId(),
-          amsUrl);
-      return true;
-    } catch (TException exception) {
-      LOG.error(
-          "Optimizer executor[{}] acknowledged task[{}] to AMS {} failed",
+          "Optimizer executor[{}] acknowledged task[{}] to AMS {}, cost {} ms",
           threadId,
           task.getTaskId(),
           amsUrl,
+          System.currentTimeMillis() - ackStart);
+      return true;
+    } catch (TException exception) {
+      LOG.error(
+          "Optimizer executor[{}] acknowledged task[{}] to AMS {} failed and cost {} ms",
+          threadId,
+          task.getTaskId(),
+          amsUrl,
+          System.currentTimeMillis() - ackStart,
           exception);
       return false;
     }
@@ -260,6 +292,7 @@ public class OptimizerExecutor extends AbstractOptimizerOperator {
   }
 
   protected void completeTask(String amsUrl, OptimizingTaskResult optimizingTaskResult) {
+    long completeStart = System.currentTimeMillis();
     try {
       // Report the result even when shutdown was requested before or during this call: a
       // finished task is exactly what the graceful drain exists to preserve. The bounded
@@ -273,18 +306,20 @@ public class OptimizerExecutor extends AbstractOptimizerOperator {
           },
           COMPLETE_TASK_DRAIN_TIMEOUT_MS);
       LOG.info(
-          "Optimizer executor[{}] completed task[{}](status: {}) to AMS {}",
-          threadId,
-          optimizingTaskResult.getTaskId(),
-          optimizingTaskResult.getErrorMessage() == null ? "SUCCESS" : "FAIL",
-          amsUrl);
-    } catch (Exception exception) {
-      LOG.error(
-          "Optimizer executor[{}] completed task[{}](status: {}) to AMS {} failed",
+          "Optimizer executor[{}] completed task[{}](status: {}) to AMS {}, cost {} ms",
           threadId,
           optimizingTaskResult.getTaskId(),
           optimizingTaskResult.getErrorMessage() == null ? "SUCCESS" : "FAIL",
           amsUrl,
+          System.currentTimeMillis() - completeStart);
+    } catch (Exception exception) {
+      LOG.error(
+          "Optimizer executor[{}] completed task[{}](status: {}) to AMS {} failed and cost {} ms",
+          threadId,
+          optimizingTaskResult.getTaskId(),
+          optimizingTaskResult.getErrorMessage() == null ? "SUCCESS" : "FAIL",
+          amsUrl,
+          System.currentTimeMillis() - completeStart,
           exception);
     }
   }

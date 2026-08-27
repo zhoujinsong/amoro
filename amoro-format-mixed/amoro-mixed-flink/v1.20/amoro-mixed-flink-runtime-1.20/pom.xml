@@ -32,7 +32,7 @@
 
     <properties>
         <flink.version>1.20.3</flink.version>
-        <flink-kafka.version>3.3.0-1.20</flink-kafka.version>
+        <flink-kafka.version>3.4.0-1.20</flink-kafka.version>
     </properties>
 
     <dependencies>
