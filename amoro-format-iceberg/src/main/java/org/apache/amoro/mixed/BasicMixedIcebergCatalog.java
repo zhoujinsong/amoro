@@ -47,6 +47,8 @@ import org.apache.iceberg.Transaction;
 import org.apache.iceberg.catalog.Namespace;
 import org.apache.iceberg.catalog.SupportsNamespaces;
 import org.apache.iceberg.exceptions.NoSuchTableException;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.util.List;
 import java.util.Map;
@@ -55,6 +57,8 @@ import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 public class BasicMixedIcebergCatalog implements MixedFormatCatalog {
+
+  private static final Logger LOG = LoggerFactory.getLogger(BasicMixedIcebergCatalog.class);
 
   private org.apache.iceberg.catalog.Catalog icebergCatalog;
   private TableMetaStore tableMetaStore;

@@ -164,6 +164,7 @@ public class LanceRestCatalog implements FormatCatalog {
     return Arrays.asList(catalogName, database, table);
   }
 
+  /** Lists the schemas under the catalog, following the REST pageToken until it is empty. */
   @Override
   public List<String> listDatabases() {
     Set<String> allDatabases = new LinkedHashSet<>();

@@ -468,7 +468,23 @@ watch(
         formState.authConfig[simpleUsernameKey] = 'local'
       }
     }
-  }
+  },
+)
+
+watch(
+  () => formState.tableFormatList,
+  (formats, oldFormats) => {
+    const isRest = formState.catalog.type === 'rest'
+    const hasLance = formats.includes(tableFormatMap.LANCE)
+
+    if (isRest && hasLance && formats.length > 1) {
+      // If Lance was just added, keep only Lance; otherwise the user switched away from Lance.
+      const hadLance = oldFormats?.includes(tableFormatMap.LANCE)
+      formState.tableFormatList = hadLance
+        ? formats.filter(format => format !== tableFormatMap.LANCE)
+        : [tableFormatMap.LANCE]
+    }
+  },
 )
 
 async function changeMetastore() {
