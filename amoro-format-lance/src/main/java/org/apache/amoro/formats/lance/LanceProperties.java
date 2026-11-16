@@ -20,7 +20,6 @@ package org.apache.amoro.formats.lance;
 
 import org.apache.amoro.AmoroTable;
 import org.apache.amoro.properties.CatalogMetaProperties;
-import org.lance.Dataset;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -246,43 +245,6 @@ public class LanceProperties {
     // Table-level configuration has higher priority and overrides the catalog level
     storageOptions.putAll(tableStorageOptions);
     return storageOptions;
-  }
-
-  // ======================== Metadata Merging ========================
-
-  /**
-   * Merge three kinds of metadata from a Dataset into a unified tableProperties map.
-   *
-   * <p>Merge order (later overrides earlier):
-   *
-   * <ol>
-   *   <li>tableMetadata - table level metadata
-   *   <li>config - configuration
-   *   <li>schemaMetadata - schema custom metadata
-   * </ol>
-   *
-   * @param dataset Lance dataset
-   * @return merged properties map
-   */
-  public static Map<String, String> mergeDatasetMetadata(Dataset dataset) {
-    Map<String, String> mergedProperties = new HashMap<>();
-
-    Map<String, String> tableMetadata = dataset.getTableMetadata();
-    if (tableMetadata != null) {
-      mergedProperties.putAll(tableMetadata);
-    }
-
-    Map<String, String> config = dataset.getConfig();
-    if (config != null) {
-      mergedProperties.putAll(config);
-    }
-
-    Map<String, String> schemaMetadata = dataset.getSchema().getCustomMetadata();
-    if (schemaMetadata != null) {
-      mergedProperties.putAll(schemaMetadata);
-    }
-
-    return mergedProperties;
   }
 
   // ======================== Parameter Filtering ========================

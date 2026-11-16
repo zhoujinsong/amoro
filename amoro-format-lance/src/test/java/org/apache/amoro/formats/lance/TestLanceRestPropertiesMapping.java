@@ -28,8 +28,8 @@ import java.util.HashMap;
 import java.util.Map;
 
 /**
- * Unit tests for {@link LanceCatalogFactory#buildLanceRestProperties(Map)} and {@link
- * LanceCatalogFactory#deriveLanceUri(String)}.
+ * Unit tests for {@link LanceRestCatalog#buildRestProperties(Map)} and {@link
+ * LanceRestCatalog#deriveLanceUri(String)}.
  *
  * <p>Verifies the shared Iceberg-REST + Lance-REST property bag is correctly translated for Lance:
  *
@@ -59,13 +59,12 @@ public class TestLanceRestPropertiesMapping {
 
   @Test
   public void testWarehouseSplitsIntoMetalakeHeaderAndCatalog() {
-    Map<String, String> lance =
-        LanceCatalogFactory.buildLanceRestProperties(sharedCatalogProperties());
+    Map<String, String> lance = LanceRestCatalog.buildRestProperties(sharedCatalogProperties());
 
     // metalake -> X-Gravitino-Metalake header
     assertEquals("260076792", lance.get(META_HEADER));
     // catalog -> top-level namespace name consumed by LanceRestCatalog
-    assertEquals("lakehouse_01", lance.get(LanceRestCatalog.REST_CATALOG_NAME));
+    assertEquals("lakehouse_01", lance.get("catalog-name"));
   }
 
   @Test
@@ -73,16 +72,15 @@ public class TestLanceRestPropertiesMapping {
     Map<String, String> p = sharedCatalogProperties();
     p.put("warehouse", "single_catalog");
 
-    Map<String, String> lance = LanceCatalogFactory.buildLanceRestProperties(p);
+    Map<String, String> lance = LanceRestCatalog.buildRestProperties(p);
 
-    assertEquals("single_catalog", lance.get(LanceRestCatalog.REST_CATALOG_NAME));
+    assertEquals("single_catalog", lance.get("catalog-name"));
     assertNull(lance.get(META_HEADER));
   }
 
   @Test
   public void testAuthHeaderIsReused() {
-    Map<String, String> lance =
-        LanceCatalogFactory.buildLanceRestProperties(sharedCatalogProperties());
+    Map<String, String> lance = LanceRestCatalog.buildRestProperties(sharedCatalogProperties());
 
     assertEquals("Basic dWluLzcwMDAwMjIzNzM1OTpkdW1teQ==", lance.get("header.Authorization"));
   }
@@ -90,8 +88,7 @@ public class TestLanceRestPropertiesMapping {
   @Test
   public void testLanceUriFallbackRewritesEndpoint() {
     // No lance.uri -> derive from the shared iceberg uri: 9001/iceberg -> 9002/lance
-    Map<String, String> lance =
-        LanceCatalogFactory.buildLanceRestProperties(sharedCatalogProperties());
+    Map<String, String> lance = LanceRestCatalog.buildRestProperties(sharedCatalogProperties());
 
     assertEquals("http://127.0.0.1:9002/lance", lance.get("uri"));
   }
@@ -101,15 +98,14 @@ public class TestLanceRestPropertiesMapping {
     Map<String, String> p = sharedCatalogProperties();
     p.put("lance.uri", "http://lance-rest.example:9999/custom");
 
-    Map<String, String> lance = LanceCatalogFactory.buildLanceRestProperties(p);
+    Map<String, String> lance = LanceRestCatalog.buildRestProperties(p);
 
     assertEquals("http://lance-rest.example:9999/custom", lance.get("uri"));
   }
 
   @Test
   public void testIcebergScopedKeysDoNotLeakIntoLance() {
-    Map<String, String> lance =
-        LanceCatalogFactory.buildLanceRestProperties(sharedCatalogProperties());
+    Map<String, String> lance = LanceRestCatalog.buildRestProperties(sharedCatalogProperties());
 
     assertNull(lance.get("warehouse"));
     assertNull(lance.get("catalog-impl"));
@@ -120,12 +116,12 @@ public class TestLanceRestPropertiesMapping {
   @Test
   public void testExplicitLanceCatalogOverridesWarehouse() {
     Map<String, String> p = sharedCatalogProperties();
-    p.put("lance.catalog", "override_catalog");
+    p.put("lance.catalog-name", "override_catalog");
 
-    Map<String, String> lance = LanceCatalogFactory.buildLanceRestProperties(p);
+    Map<String, String> lance = LanceRestCatalog.buildRestProperties(p);
 
-    // explicit lance.catalog wins over the warehouse-derived catalog
-    assertEquals("override_catalog", lance.get(LanceRestCatalog.REST_CATALOG_NAME));
+    // explicit lance.catalog-name wins over the warehouse-derived catalog
+    assertEquals("override_catalog", lance.get("catalog-name"));
     // metalake header is still derived from warehouse
     assertEquals("260076792", lance.get(META_HEADER));
   }
@@ -134,12 +130,12 @@ public class TestLanceRestPropertiesMapping {
   public void testDeriveLanceUriTrailingPathRewrite() {
     // when the 9001/iceberg token is absent, the trailing /iceberg is rewritten to /lance
     assertEquals(
-        "http://host:8080/lance", LanceCatalogFactory.deriveLanceUri("http://host:8080/iceberg"));
+        "http://host:8080/lance", LanceRestCatalog.deriveLanceUri("http://host:8080/iceberg"));
   }
 
   @Test
   public void testEmptyAndNullInputs() {
-    assertTrue(LanceCatalogFactory.buildLanceRestProperties(null).isEmpty());
-    assertTrue(LanceCatalogFactory.buildLanceRestProperties(new HashMap<>()).isEmpty());
+    assertTrue(LanceRestCatalog.buildRestProperties(null).isEmpty());
+    assertTrue(LanceRestCatalog.buildRestProperties(new HashMap<>()).isEmpty());
   }
 }

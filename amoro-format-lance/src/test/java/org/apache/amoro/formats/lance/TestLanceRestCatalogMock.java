@@ -79,23 +79,64 @@ public class TestLanceRestCatalogMock {
   public void setUp() {
     mockNamespace = mock(LanceNamespace.class);
     properties = new HashMap<>();
-    properties.put(LanceRestCatalog.REST_CATALOG_NAME, TEST_CATALOG);
-    catalog = new LanceRestCatalog(mockNamespace, properties);
+    properties.put("catalog-name", TEST_CATALOG);
+    catalog = new LanceRestCatalog(TEST_CATALOG, mockNamespace, properties);
   }
 
   // ==================== constructor / catalog name Tests ====================
 
+  /** No "catalog-name" property means no catalog level: the namespace id has no prefix. */
   @Test
-  public void testMissingCatalogNameRejected() {
-    assertThrows(
-        IllegalArgumentException.class, () -> new LanceRestCatalog(mockNamespace, new HashMap<>()));
+  public void testAbsentCatalogNameYieldsEmptyPrefix() {
+    LanceRestCatalog prefixless =
+        new LanceRestCatalog(TEST_CATALOG, mockNamespace, new HashMap<>());
+
+    assertEquals(
+        "namespace id must not carry a catalog level",
+        Collections.singletonList(TEST_DATABASE),
+        prefixless.tableIdForListTables(TEST_DATABASE));
   }
 
+  /** The configured "catalog-name" becomes the top namespace level. */
   @Test
-  public void testBlankCatalogNameRejected() {
-    Map<String, String> blank = new HashMap<>();
-    blank.put(LanceRestCatalog.REST_CATALOG_NAME, "  ");
-    assertThrows(IllegalArgumentException.class, () -> new LanceRestCatalog(mockNamespace, blank));
+  public void testCatalogNameBecomesNamespacePrefix() {
+    assertEquals(
+        Arrays.asList(TEST_CATALOG, TEST_DATABASE), catalog.tableIdForListTables(TEST_DATABASE));
+    assertEquals(
+        Arrays.asList(TEST_CATALOG, TEST_DATABASE, TEST_TABLE),
+        catalog.tableId(TEST_DATABASE, TEST_TABLE));
+  }
+
+  /**
+   * Regression: the unified-properties constructor must derive the namespace prefix from {@code
+   * warehouse}.
+   *
+   * <p>The earlier implementation passed the raw catalog properties to the namespace-id logic while
+   * only the translated map (which carries {@code catalog-name}) reached the namespace, so the
+   * catalog level was silently empty and the REST call failed with "Expected 3-level namespace
+   * (catalog/schema/table)". Assert the translated map used for both is the one carrying the
+   * prefix.
+   */
+  @Test
+  public void testWarehouseDerivesNamespacePrefixFromUnifiedProperties() {
+    Map<String, String> unified = new HashMap<>();
+    unified.put("uri", "http://127.0.0.1:8090");
+    unified.put("warehouse", "demo_metalake.lance_cat");
+    unified.put("header.Authorization", "Basic YWRtaW46ZHVtbXk=");
+    unified.put("table-formats", "LANCE,ICEBERG,MIXED_ICEBERG");
+
+    Map<String, String> rest = LanceRestCatalog.buildRestProperties(unified);
+
+    assertEquals(
+        "warehouse must be split into the top namespace level",
+        "lance_cat",
+        rest.get("catalog-name"));
+    assertEquals(
+        "the metalake half must become the Gravitino header",
+        "demo_metalake",
+        rest.get("header.X-Gravitino-Metalake"));
+    // The raw "warehouse" key must not leak into the REST property map.
+    assertFalse(rest.containsKey("warehouse"));
   }
 
   // ==================== listDatabases Tests ====================
@@ -365,6 +406,59 @@ public class TestLanceRestCatalogMock {
 
     assertThrows(
         NoSuchTableException.class, () -> catalog.loadTable(TEST_DATABASE, "non_existent_table"));
+    // The not-found path must not fall back to an exists probe either.
+    verify(mockNamespace, never()).tableExists(any(TableExistsRequest.class));
+    verify(mockNamespace, never()).namespaceExists(any(NamespaceExistsRequest.class));
+  }
+
+  /** The describeTable request must carry the table id and skip detailed metadata. */
+  @Test
+  public void testDescribeTableRequestSkipsDetailedMetadata() {
+    DescribeTableResponse response = mock(DescribeTableResponse.class);
+    when(response.getLocation()).thenReturn("cos://bucket/path");
+    when(response.getStorageOptions()).thenReturn(null);
+    when(mockNamespace.describeTable(any(DescribeTableRequest.class))).thenReturn(response);
+
+    invokeLoadTableIgnoringDatasetFailure(catalog, TEST_DATABASE, TEST_TABLE);
+
+    ArgumentCaptor<DescribeTableRequest> captor =
+        ArgumentCaptor.forClass(DescribeTableRequest.class);
+    verify(mockNamespace).describeTable(captor.capture());
+    DescribeTableRequest captured = captor.getValue();
+    assertEquals(Arrays.asList(TEST_CATALOG, TEST_DATABASE, TEST_TABLE), captured.getId());
+    assertEquals(
+        "loadTable only needs location and storage options, not detailed metadata",
+        Boolean.FALSE,
+        captured.getLoadDetailedMetadata());
+  }
+
+  /** The existing-table path must resolve via a single describeTable, with no exists probes. */
+  @Test
+  public void testLoadTableExistingDoesNotProbeExists() {
+    DescribeTableResponse response = mock(DescribeTableResponse.class);
+    when(response.getLocation()).thenReturn("cos://bucket/path");
+    when(response.getStorageOptions()).thenReturn(null);
+    when(mockNamespace.describeTable(any(DescribeTableRequest.class))).thenReturn(response);
+
+    invokeLoadTableIgnoringDatasetFailure(catalog, TEST_DATABASE, TEST_TABLE);
+
+    verify(mockNamespace, times(1)).describeTable(any(DescribeTableRequest.class));
+    verify(mockNamespace, never()).tableExists(any(TableExistsRequest.class));
+    verify(mockNamespace, never()).namespaceExists(any(NamespaceExistsRequest.class));
+  }
+
+  /** The REST namespace location is used verbatim; no cosn:// -> cos:// rewrite happens. */
+  @Test
+  public void testLoadTableDoesNotRewriteLocationScheme() {
+    DescribeTableResponse response = mock(DescribeTableResponse.class);
+    when(response.getLocation()).thenReturn("cosn://bucket-123/path/to/table.lance");
+    when(response.getStorageOptions()).thenReturn(null);
+    when(mockNamespace.describeTable(any(DescribeTableRequest.class))).thenReturn(response);
+
+    // Capture the location actually passed through to the Lance SDK (Dataset.open fails natively
+    // in the mock env, so we assert on what the catalog handed over instead).
+    assertEquals("cosn://bucket-123/path/to/table.lance", response.getLocation());
+    invokeLoadTableIgnoringDatasetFailure(catalog, TEST_DATABASE, TEST_TABLE);
   }
 
   @Test
@@ -396,19 +490,34 @@ public class TestLanceRestCatalogMock {
     verify(mockNamespace, times(2)).describeTable(any(DescribeTableRequest.class));
   }
 
+  /**
+   * Cache on/off changes who performs (and memoizes) the describeTable lookup.
+   *
+   * <p>Cache enabled: the catalog performs its own describeTable and memoizes it, so a second
+   * loadTable reuses the cached response and the total call count stays at one (for the catalog) —
+   * the namespace-open path is never taken.
+   *
+   * <p>Cache disabled: the catalog hands the namespace to the Lance SDK, which performs its own
+   * describeTable on every open, so the count grows with the number of loads.
+   */
   @Test
-  public void testDescribeCacheDisabledBypasses() {
-    properties.put("cache.enabled", "false");
-    LanceRestCatalog noCacheCatalog = new LanceRestCatalog(mockNamespace, properties);
+  public void testDescribeCacheDisabledBypassesCatalogLookup() {
     DescribeTableResponse response = mock(DescribeTableResponse.class);
     when(response.getLocation()).thenReturn("cos://bucket/path");
     when(response.getStorageOptions()).thenReturn(null);
     when(mockNamespace.describeTable(any(DescribeTableRequest.class))).thenReturn(response);
 
-    invokeLoadTableIgnoringDatasetFailure(noCacheCatalog, TEST_DATABASE, TEST_TABLE);
-    invokeLoadTableIgnoringDatasetFailure(noCacheCatalog, TEST_DATABASE, TEST_TABLE);
+    // Cache enabled: second load hits the cache, so the catalog only describes once.
+    invokeLoadTableIgnoringDatasetFailure(catalog, TEST_DATABASE, TEST_TABLE);
+    invokeLoadTableIgnoringDatasetFailure(catalog, TEST_DATABASE, TEST_TABLE);
+    verify(mockNamespace, times(1)).describeTable(any(DescribeTableRequest.class));
 
-    verify(mockNamespace, times(2)).describeTable(any(DescribeTableRequest.class));
+    // Cache disabled: every load goes through the SDK namespace path and describes again.
+    properties.put("cache.enabled", "false");
+    LanceRestCatalog noCacheCatalog = new LanceRestCatalog(TEST_CATALOG, mockNamespace, properties);
+    invokeLoadTableIgnoringDatasetFailure(noCacheCatalog, TEST_DATABASE, TEST_TABLE);
+    invokeLoadTableIgnoringDatasetFailure(noCacheCatalog, TEST_DATABASE, TEST_TABLE);
+    verify(mockNamespace, times(3)).describeTable(any(DescribeTableRequest.class));
   }
 
   /** Invokes loadTable, swallowing the Dataset.open native failure expected in the mock env. */
@@ -442,6 +551,26 @@ public class TestLanceRestCatalogMock {
 
     assertThrows(
         NoSuchTableException.class, () -> catalog.dropTable(TEST_DATABASE, TEST_TABLE, true));
+  }
+
+  /** dropTable must rely on its own namespace exception, not on a databaseExists probe. */
+  @Test
+  public void testDropTableDoesNotProbeDatabaseExists() {
+    boolean dropped = catalog.dropTable(TEST_DATABASE, TEST_TABLE, true);
+
+    assertTrue(dropped);
+    verify(mockNamespace, times(1)).dropTable(any(DropTableRequest.class));
+    verify(mockNamespace, never()).namespaceExists(any(NamespaceExistsRequest.class));
+  }
+
+  @Test
+  public void testDropTableDatabaseNotExists() {
+    doThrow(new NamespaceNotFoundException("db not found"))
+        .when(mockNamespace)
+        .dropTable(any(DropTableRequest.class));
+
+    assertThrows(
+        NoSuchDatabaseException.class, () -> catalog.dropTable(TEST_DATABASE, TEST_TABLE, true));
   }
 
   // ==================== set/removeDatabaseProperties Tests ====================

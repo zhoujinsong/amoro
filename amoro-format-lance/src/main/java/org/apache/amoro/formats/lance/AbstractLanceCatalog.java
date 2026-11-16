@@ -25,12 +25,14 @@ import org.apache.amoro.NoSuchTableException;
 import org.apache.amoro.table.TableIdentifier;
 import org.lance.Dataset;
 import org.lance.namespace.LanceNamespace;
+import org.lance.namespace.errors.NamespaceNotFoundException;
 import org.lance.namespace.errors.TableNotFoundException;
 import org.lance.namespace.model.DropTableRequest;
 import org.lance.namespace.model.TableExistsRequest;
 
-import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 /** Base implementation of {@link FormatCatalog} for Lance. */
 public abstract class AbstractLanceCatalog implements FormatCatalog {
@@ -51,39 +53,74 @@ public abstract class AbstractLanceCatalog implements FormatCatalog {
 
   @Override
   public boolean tableExists(String database, String table) {
-    if (!databaseExists(database)) {
-      return false;
-    }
-
     try {
       namespace.tableExists(new TableExistsRequest().id(tableId(database, table)));
       return true;
-    } catch (TableNotFoundException e) {
+    } catch (TableNotFoundException | NamespaceNotFoundException e) {
       return false;
     }
   }
 
   @Override
   public AmoroTable<?> loadTable(String database, String tableName) {
-    if (!tableExists(database, tableName)) {
-      throw new NoSuchTableException("Table: " + database + "." + tableName + " does not exist");
+    TableIdentifier identifier = TableIdentifier.of(catalogName, database, tableName);
+    try {
+      Dataset dataset =
+          Dataset.open().namespaceClient(namespace).tableId(tableId(database, tableName)).build();
+      return new LanceTable(identifier, dataset, mergeDatasetMetadata(dataset));
+    } catch (TableNotFoundException e) {
+      throw tableNotFound(database, tableName);
+    } catch (NamespaceNotFoundException e) {
+      throw databaseNotFound(database);
+    }
+  }
+
+  /**
+   * Builds the table properties exposed by {@link LanceTable} by merging the three kinds of
+   * metadata carried by a Lance dataset into one map. Subclasses may override to add or adjust
+   * entries.
+   *
+   * <p>Merge order (later overrides earlier):
+   *
+   * <ol>
+   *   <li>tableMetadata - table level metadata
+   *   <li>config - configuration
+   *   <li>schemaMetadata - schema custom metadata
+   * </ol>
+   *
+   * @param dataset Lance dataset
+   * @return merged properties map
+   */
+  protected Map<String, String> mergeDatasetMetadata(Dataset dataset) {
+    Map<String, String> mergedProperties = new HashMap<>();
+
+    Map<String, String> tableMetadata = dataset.getTableMetadata();
+    if (tableMetadata != null) {
+      mergedProperties.putAll(tableMetadata);
     }
 
-    TableIdentifier identifier = TableIdentifier.of(catalogName, database, tableName);
-    Dataset dataset =
-        Dataset.open().namespaceClient(namespace).tableId(tableId(database, tableName)).build();
-    return new LanceTable(identifier, dataset, Collections.emptyMap());
+    Map<String, String> config = dataset.getConfig();
+    if (config != null) {
+      mergedProperties.putAll(config);
+    }
+
+    Map<String, String> schemaMetadata = dataset.getSchema().getCustomMetadata();
+    if (schemaMetadata != null) {
+      mergedProperties.putAll(schemaMetadata);
+    }
+
+    return mergedProperties;
   }
 
   @Override
   public boolean dropTable(String database, String table, boolean purge) {
-    validateDatabase(database);
-
     try {
       namespace.dropTable(new DropTableRequest().id(tableId(database, table)));
       return true;
     } catch (TableNotFoundException e) {
-      return false;
+      throw tableNotFound(database, table);
+    } catch (NamespaceNotFoundException e) {
+      throw databaseNotFound(database);
     }
   }
 
@@ -93,9 +130,13 @@ public abstract class AbstractLanceCatalog implements FormatCatalog {
   @Override
   public abstract List<String> listDatabases();
 
-  protected void validateDatabase(String database) {
-    if (!databaseExists(database)) {
-      throw new NoSuchDatabaseException("Database: " + database + " does not exist");
-    }
+  /** Builds the "table does not exist" failure for the given table. */
+  protected NoSuchTableException tableNotFound(String database, String table) {
+    return new NoSuchTableException("Table does not exist: " + database + "." + table);
+  }
+
+  /** Builds the "database does not exist" failure for the given database. */
+  protected NoSuchDatabaseException databaseNotFound(String database) {
+    return new NoSuchDatabaseException("Database does not exist: " + database);
   }
 }

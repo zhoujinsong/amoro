@@ -26,7 +26,6 @@ import static org.apache.amoro.formats.lance.LanceProperties.toCosScheme;
 import org.apache.amoro.AlreadyExistsException;
 import org.apache.amoro.AmoroTable;
 import org.apache.amoro.DatabaseNotEmptyException;
-import org.apache.amoro.FormatCatalog;
 import org.apache.amoro.NoSuchDatabaseException;
 import org.apache.amoro.NoSuchTableException;
 import org.apache.amoro.properties.CatalogMetaProperties;
@@ -63,7 +62,6 @@ import org.lance.namespace.model.ListNamespacesResponse;
 import org.lance.namespace.model.ListTablesRequest;
 import org.lance.namespace.model.ListTablesResponse;
 import org.lance.namespace.model.NamespaceExistsRequest;
-import org.lance.namespace.model.TableExistsRequest;
 import org.lance.operation.UpdateConfig;
 import org.lance.operation.UpdateMap;
 import org.slf4j.Logger;
@@ -72,6 +70,7 @@ import org.slf4j.LoggerFactory;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -86,7 +85,7 @@ import java.util.Set;
  *
  * <p>Supports three-level namespace: catalog / database / table.
  */
-public class LanceHiveCatalog implements FormatCatalog {
+public class LanceHiveCatalog extends AbstractLanceCatalog {
   private static final Logger LOG = LoggerFactory.getLogger(LanceHiveCatalog.class);
 
   private static final String HIVE3_CATALOG_LOCATION_URI_KEY = "catalog.location.uri";
@@ -105,7 +104,6 @@ public class LanceHiveCatalog implements FormatCatalog {
 
   private static final String SELF_OPTIMIZING_GROUP_KEY = "table.self-optimizing.group";
 
-  private final String catalogName;
   private final LanceNamespace hive3Namespace;
   private final Map<String, String> properties;
   private final String root;
@@ -155,7 +153,7 @@ public class LanceHiveCatalog implements FormatCatalog {
       Map<String, String> properties,
       BufferAllocator allocator,
       Configuration hadoopConf) {
-    this.catalogName = resolveHmsCatalogName(catalogName, properties);
+    super(resolveHmsCatalogName(catalogName, properties), hive3Namespace);
     this.hive3Namespace = hive3Namespace;
     this.properties = properties;
     this.allocator = allocator;
@@ -344,7 +342,7 @@ public class LanceHiveCatalog implements FormatCatalog {
     try {
       do {
         ListTablesRequest request = new ListTablesRequest();
-        request.setId(Arrays.asList(name(), database));
+        request.setId(tableIdForListTables(database));
         request.setPageToken(pageToken);
         request.setLimit(LanceProperties.DEFAULT_PAGE_SIZE);
         ListTablesResponse response = hive3Namespace.listTables(request);
@@ -353,7 +351,7 @@ public class LanceHiveCatalog implements FormatCatalog {
       } while (pageToken != null && !pageToken.isEmpty());
       return new ArrayList<>(allTables);
     } catch (NamespaceNotFoundException e) {
-      throw new NoSuchDatabaseException("Database does not exist: " + database);
+      throw databaseNotFound(database);
     }
   }
 
@@ -363,7 +361,7 @@ public class LanceHiveCatalog implements FormatCatalog {
     String pageToken = null;
     do {
       ListNamespacesRequest request = new ListNamespacesRequest();
-      request.setId(Arrays.asList(name()));
+      request.setId(Collections.singletonList(name()));
       request.setPageToken(pageToken);
       request.setLimit(LanceProperties.DEFAULT_PAGE_SIZE);
       ListNamespacesResponse response = hive3Namespace.listNamespaces(request);
@@ -385,16 +383,16 @@ public class LanceHiveCatalog implements FormatCatalog {
     }
   }
 
+  /** Table id in HMS: {@code [catalog, database, table]}. */
   @Override
-  public boolean tableExists(String database, String table) {
-    TableExistsRequest request = new TableExistsRequest();
-    request.setId(Arrays.asList(name(), database, table));
-    try {
-      hive3Namespace.tableExists(request);
-      return true;
-    } catch (TableNotFoundException e) {
-      return false;
-    }
+  protected List<String> tableId(String database, String table) {
+    return Arrays.asList(name(), database, table);
+  }
+
+  /** Namespace id used to list tables of a database: {@code [catalog, database]}. */
+  @Override
+  protected List<String> tableIdForListTables(String database) {
+    return Arrays.asList(name(), database);
   }
 
   @Override
@@ -445,7 +443,7 @@ public class LanceHiveCatalog implements FormatCatalog {
     try {
       hive3Namespace.dropNamespace(request);
     } catch (NamespaceNotFoundException e) {
-      throw new NoSuchDatabaseException("Database does not exist: " + database);
+      throw databaseNotFound(database);
     }
   }
 
@@ -480,26 +478,7 @@ public class LanceHiveCatalog implements FormatCatalog {
   public AmoroTable<?> loadTable(String database, String table, Map<String, String> storageOptions)
       throws NoSuchTableException {
     long start = System.currentTimeMillis();
-    if (!databaseExists(database)) {
-      throw new NoSuchDatabaseException("Database does not exist: " + database);
-    }
-
-    List<String> tableId = Arrays.asList(name(), database, table);
-    // Use namespace to describe table and get location
-    DescribeTableRequest request = new DescribeTableRequest();
-    request.setId(tableId);
-    DescribeTableResponse response;
-    try {
-      response = hive3Namespace.describeTable(request);
-    } catch (TableNotFoundException e) {
-      throw new NoSuchTableException("Table does not exist: " + database + "." + table);
-    }
-
-    String location = response.getLocation();
-    if (location == null || location.isEmpty()) {
-      throw new IllegalArgumentException(
-          "Failed to get table location for " + database + "." + table);
-    }
+    String location = describeTableLocation(database, table);
 
     // Merge storage options: catalog-level + lance.storage. prefixed options from extraProperties
     Map<String, String> storageOptionsCopy = new HashMap<>(storageOptions);
@@ -539,7 +518,7 @@ public class LanceHiveCatalog implements FormatCatalog {
     }
 
     // Merge the three metadata sources into unified tableProperties
-    Map<String, String> mergedProperties = LanceProperties.mergeDatasetMetadata(dataset);
+    Map<String, String> mergedProperties = mergeDatasetMetadata(dataset);
 
     // Check and inject the location field into properties if missing
     checkAndInjectLocation(dataset, mergedProperties);
@@ -556,35 +535,17 @@ public class LanceHiveCatalog implements FormatCatalog {
 
   @Override
   public AmoroTable<?> loadTable(String database, String table) throws NoSuchTableException {
-    if (!databaseExists(database)) {
-      throw new NoSuchDatabaseException("Database does not exist: " + database);
-    }
-
     Map<String, String> storageOptions = new HashMap<>();
     if (cosCredentialsProvider != null) {
-      // Get table location to resolve the bucket
-      List<String> tableId = Arrays.asList(name(), database, table);
-      DescribeTableRequest request = new DescribeTableRequest();
-      request.setId(tableId);
-      DescribeTableResponse response;
-      try {
-        response = hive3Namespace.describeTable(request);
-      } catch (TableNotFoundException e) {
-        throw new NoSuchTableException("Table does not exist: " + database + "." + table);
-      }
-      String location = response.getLocation();
-      if (location == null || location.isEmpty()) {
-        throw new IllegalArgumentException(
-            "Failed to get table location for " + database + "." + table);
-      }
-      String lanceLocation = LanceProperties.toCosScheme(location);
-
+      // Resolve the table location (single HMS round-trip) so temporary credentials can be
+      // requested for the right bucket before the dataset is opened.
+      String location = describeTableLocation(database, table);
       try {
         // LanceCOSCredentialsProvider returns unprefixed keys, but
         // loadTable(db,table,storageOptions)
         // expects lance.storage. prefixed parameters, so add the prefix here before passing them
         // in.
-        Map<String, String> dynamic = cosCredentialsProvider.getStorageOptions(lanceLocation);
+        Map<String, String> dynamic = cosCredentialsProvider.getStorageOptions(location);
         for (Map.Entry<String, String> e : dynamic.entrySet()) {
           storageOptions.put(LanceProperties.LANCE_STORAGE_PREFIX + e.getKey(), e.getValue());
         }
@@ -592,13 +553,13 @@ public class LanceHiveCatalog implements FormatCatalog {
             "Applied TCLake dynamic COS credentials for loadTable({}.{}): location={}",
             database,
             table,
-            lanceLocation);
+            location);
       } catch (RuntimeException e) {
         LOG.error(
             "Failed to acquire TCLake dynamic COS credentials for {}.{} at {}: {}",
             database,
             table,
-            lanceLocation,
+            location,
             e.getMessage(),
             e);
         throw e;
@@ -606,6 +567,53 @@ public class LanceHiveCatalog implements FormatCatalog {
     }
 
     return loadTable(database, table, storageOptions);
+  }
+
+  /**
+   * Resolve a table location from HMS in the {@code cos://} scheme used by the Lance SDK.
+   *
+   * <p>Unlike the REST namespace, {@code Hive3Namespace} cannot distinguish "database missing" from
+   * "table missing": {@code Hive3Util.getTable} swallows {@code NoSuchObjectException} (raised for
+   * both cases) into an empty {@code Optional}, so {@code describeTable} always surfaces {@link
+   * TableNotFoundException}. The fast path therefore performs a single {@code describeTable}, and
+   * the {@code databaseExists} probe is only issued on the not-found branch to pick the right
+   * exception type.
+   *
+   * @param database database name
+   * @param table table name
+   * @return the table location, rewritten to the {@code cos://} scheme
+   * @throws NoSuchTableException if the table does not exist
+   * @throws NoSuchDatabaseException if the database does not exist
+   */
+  private String describeTableLocation(String database, String table) throws NoSuchTableException {
+    DescribeTableRequest request = new DescribeTableRequest();
+    request.setId(tableId(database, table));
+    DescribeTableResponse response;
+    try {
+      response = hive3Namespace.describeTable(request);
+    } catch (TableNotFoundException | NamespaceNotFoundException e) {
+      throw translateNotFound(database, table);
+    }
+
+    String location = response.getLocation();
+    if (location == null || location.isEmpty()) {
+      throw new IllegalArgumentException(
+          "Failed to get table location for " + database + "." + table);
+    }
+    return LanceProperties.toCosScheme(location);
+  }
+
+  /**
+   * Map a HMS "not found" failure to the most precise Amoro exception.
+   *
+   * <p>Only called on the not-found branch, so the extra {@code databaseExists} round-trip is never
+   * paid on the happy path.
+   */
+  private RuntimeException translateNotFound(String database, String table) {
+    if (!databaseExists(database)) {
+      return databaseNotFound(database);
+    }
+    return tableNotFound(database, table);
   }
 
   /**
@@ -621,25 +629,7 @@ public class LanceHiveCatalog implements FormatCatalog {
    * @throws IllegalArgumentException if HMS returns a null/empty location
    */
   public String getTableLocation(String database, String table) throws NoSuchTableException {
-    if (!databaseExists(database)) {
-      throw new NoSuchDatabaseException("Database does not exist: " + database);
-    }
-
-    DescribeTableRequest request = new DescribeTableRequest();
-    request.setId(Arrays.asList(name(), database, table));
-    DescribeTableResponse response;
-    try {
-      response = hive3Namespace.describeTable(request);
-    } catch (TableNotFoundException e) {
-      throw new NoSuchTableException("Table does not exist: " + database + "." + table);
-    }
-
-    String location = response.getLocation();
-    if (location == null || location.isEmpty()) {
-      throw new IllegalArgumentException(
-          "Failed to get table location for " + database + "." + table);
-    }
-    return LanceProperties.toCosScheme(location);
+    return describeTableLocation(database, table);
   }
 
   /**
@@ -656,18 +646,13 @@ public class LanceHiveCatalog implements FormatCatalog {
    */
   @Override
   public boolean dropTable(String database, String table, boolean purge) {
-    if (!databaseExists(database)) {
-      throw new NoSuchDatabaseException("Database does not exist: " + database);
-    }
-
-    List<String> tableId = Arrays.asList(name(), database, table);
     if (purge) {
       DropTableRequest request = new DropTableRequest();
-      request.setId(tableId);
+      request.setId(tableId(database, table));
       try {
         hive3Namespace.dropTable(request);
-      } catch (TableNotFoundException e) {
-        throw new NoSuchTableException("Table does not exist: " + database + "." + table);
+      } catch (TableNotFoundException | NamespaceNotFoundException e) {
+        throw translateNotFound(database, table);
       }
       LOG.info("dropTable success (purge=true, data files deleted): {}.{}", database, table);
     } else {
@@ -688,18 +673,13 @@ public class LanceHiveCatalog implements FormatCatalog {
    * @return deregister response from HMS
    */
   public DeregisterTableResponse deregisterTable(String database, String table) {
-    if (!databaseExists(database)) {
-      throw new NoSuchDatabaseException("Database does not exist: " + database);
-    }
-
     DeregisterTableRequest request = new DeregisterTableRequest();
-    List<String> tableId = Arrays.asList(name(), database, table);
-    request.setId(tableId);
+    request.setId(tableId(database, table));
     DeregisterTableResponse response;
     try {
       response = hive3Namespace.deregisterTable(request);
-    } catch (TableNotFoundException e) {
-      throw new NoSuchTableException("Table does not exist: " + database + "." + table);
+    } catch (TableNotFoundException | NamespaceNotFoundException e) {
+      throw translateNotFound(database, table);
     }
     response.setLocation(toCosScheme(response.getLocation()));
     return response;

@@ -24,31 +24,29 @@ import org.apache.amoro.TableSnapshot;
 import org.apache.amoro.table.TableIdentifier;
 import org.lance.Dataset;
 
+import java.util.Collections;
 import java.util.Map;
 
+/** AmoroTable wrapper for a Lance {@link Dataset}. */
 public class LanceTable implements AmoroTable<Dataset> {
 
-  private final TableIdentifier tableIdentifier;
+  private final TableIdentifier identifier;
   private final Dataset dataset;
   private final Map<String, String> tableProperties;
 
-  /**
-   * Constructor for LanceTable.
-   *
-   * @param tableIdentifier the table identifier
-   * @param dataset the Lance dataset
-   * @param tableProperties the table properties
-   */
   public LanceTable(
-      TableIdentifier tableIdentifier, Dataset dataset, Map<String, String> tableProperties) {
-    this.tableIdentifier = tableIdentifier;
+      TableIdentifier identifier, Dataset dataset, Map<String, String> tableProperties) {
+    this.identifier = identifier;
     this.dataset = dataset;
-    this.tableProperties = tableProperties;
+    this.tableProperties =
+        tableProperties == null
+            ? Collections.emptyMap()
+            : Collections.unmodifiableMap(tableProperties);
   }
 
   @Override
   public TableIdentifier id() {
-    return tableIdentifier;
+    return identifier;
   }
 
   @Override

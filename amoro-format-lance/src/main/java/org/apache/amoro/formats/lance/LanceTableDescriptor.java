@@ -70,11 +70,16 @@ public class LanceTableDescriptor implements FormatTableDescriptor {
 
   // Fragment partition name prefix
   private static final String FRAGMENT_PREFIX = "fragment-";
-  // File type constants
+  // File type labels
   private static final String FILE_TYPE_DATA = "DATA_FILE";
   private static final String FILE_TYPE_DELETION_PREFIX = "DELETION_FILE_";
-  // Deletion file path format
-  private static final String DELETION_FILE_PATH_FORMAT = "_deletions/%d-%d-%d.arrow";
+  // Directory that holds the data files of a dataset
+  private static final String DATA_DIR = "data";
+  // Directory that holds the deletion files of a dataset
+  private static final String DELETION_DIR = "_deletions";
+  // Deletion file name format, relative to DELETION_DIR
+  private static final String DELETION_FILE_NAME_FORMAT = "%d-%d-%d.arrow";
+
   // Optimizing type constants
   private static final String OPTIMIZING_TYPE_COMPACTION_KEY = "COMPACTION";
   private static final String OPTIMIZING_TYPE_COMPACTION_VALUE = "compaction";
@@ -310,7 +315,8 @@ public class LanceTableDescriptor implements FormatTableDescriptor {
         long commitTime =
             version.getDataTime() != null ? version.getDataTime().toInstant().toEpochMilli() : 0L;
 
-        return collectFragmentFiles(versionDataset.getFragments(), snapshotId, commitTime);
+        return collectFragmentFiles(
+            versionDataset.getFragments(), snapshotId, commitTime, dataset.uri());
       }
     } catch (NumberFormatException e) {
       // Failed to parse snapshotId; return an empty list
@@ -398,7 +404,7 @@ public class LanceTableDescriptor implements FormatTableDescriptor {
                 .collect(Collectors.toList());
       }
 
-      return collectFragmentFiles(fragments, versionId, commitTime);
+      return collectFragmentFiles(fragments, versionId, commitTime, dataset.uri());
     } finally {
       closeDataset(dataset);
     }
@@ -526,7 +532,7 @@ public class LanceTableDescriptor implements FormatTableDescriptor {
    * @param commitTime commit timestamp in millis
    */
   private List<PartitionFileBaseInfo> collectFragmentFiles(
-      List<Fragment> fragments, String versionId, long commitTime) {
+      List<Fragment> fragments, String versionId, long commitTime, String datasetUri) {
     List<PartitionFileBaseInfo> fileInfos = new ArrayList<>();
     for (Fragment fragment : fragments) {
       FragmentMetadata metadata = fragment.metadata();
@@ -543,16 +549,16 @@ public class LanceTableDescriptor implements FormatTableDescriptor {
                   commitTime,
                   partitionName,
                   0,
-                  dataFile.getPath(),
+                  buildAbsoluteFilePath(datasetUri, DATA_DIR, dataFile.getPath()),
                   fileSize));
         }
       }
 
       // Handle the DeletionFile under the fragment (at most one per fragment)
-      // Lance deletion file naming rule: _deletions/{fragment_id}-{readVersion}-{id}.arrow
+      // Lance deletion file naming rule: {fragment_id}-{readVersion}-{id}.arrow
       DeletionFile deletionFile = metadata.getDeletionFile();
       if (deletionFile != null) {
-        String deletionFileName = buildDeletionFilePath(metadata.getId(), deletionFile);
+        String deletionFileName = buildDeletionFileName(metadata.getId(), deletionFile);
         fileInfos.add(
             new PartitionFileBaseInfo(
                 versionId,
@@ -560,11 +566,42 @@ public class LanceTableDescriptor implements FormatTableDescriptor {
                 commitTime,
                 partitionName,
                 0,
-                deletionFileName,
+                buildAbsoluteFilePath(datasetUri, DELETION_DIR, deletionFileName),
                 0L));
       }
     }
     return fileInfos;
+  }
+
+  /**
+   * Resolves a file recorded in the manifest to an absolute path under the dataset.
+   *
+   * <p>The manifest records either a bare file name or a name already carrying its directory, so
+   * the prefix is only inserted when the recorded path lacks it and already-complete paths stay
+   * untouched.
+   *
+   * @param datasetUri the dataset URI returned by {@code Dataset.uri()}
+   * @param directoryPrefix directory holding the file, relative to the dataset root
+   * @param relativePath the file name as recorded in the manifest
+   * @return the absolute path, or the original value when the dataset URI is unavailable
+   */
+  private static String buildAbsoluteFilePath(
+      String datasetUri, String directoryPrefix, String relativePath) {
+    if (datasetUri == null || datasetUri.isEmpty() || relativePath == null) {
+      return relativePath;
+    }
+    if (relativePath.startsWith("/") || relativePath.contains("://")) {
+      // Already absolute (or a full URI): keep it as-is.
+      return relativePath;
+    }
+    StringBuilder path = new StringBuilder(datasetUri);
+    if (!datasetUri.endsWith("/")) {
+      path.append('/');
+    }
+    if (!relativePath.startsWith(directoryPrefix + "/")) {
+      path.append(directoryPrefix).append('/');
+    }
+    return path.append(relativePath).toString();
   }
 
   /**
@@ -578,15 +615,16 @@ public class LanceTableDescriptor implements FormatTableDescriptor {
   }
 
   /**
-   * Build the deletion file path.
+   * Build the deletion file name; the {@code _deletions/} directory is prepended when the path is
+   * resolved.
    *
    * @param fragmentId fragment id
    * @param deletionFile deletion file object
-   * @return path in the format "_deletions/{fragment_id}-{readVersion}-{id}.arrow"
+   * @return name in the format "{fragment_id}-{readVersion}-{id}.arrow"
    */
-  private static String buildDeletionFilePath(long fragmentId, DeletionFile deletionFile) {
+  private static String buildDeletionFileName(long fragmentId, DeletionFile deletionFile) {
     return String.format(
-        DELETION_FILE_PATH_FORMAT, fragmentId, deletionFile.getReadVersion(), deletionFile.getId());
+        DELETION_FILE_NAME_FORMAT, fragmentId, deletionFile.getReadVersion(), deletionFile.getId());
   }
 
   private Dataset getDataset(AmoroTable<?> amoroTable) {
@@ -597,7 +635,7 @@ public class LanceTableDescriptor implements FormatTableDescriptor {
    * Close the Lance Dataset to release ArrowBuf and native memory.
    *
    * <p>Lance Dataset is opened without an explicit allocator (see LanceRestCatalog.loadTable /
-   * LanceHiveCatalog.loadTable / LanceDirectoryCatalog.loadTable), so the SDK sets
+   * LanceHiveCatalog.loadTable / LanceDirectoryV1Catalog.loadTable), so the SDK sets
    * selfManagedAllocator=true internally. This means Dataset.close() will release all off-heap
    * memory (ArrowBuf, native pointers) owned by the Dataset. Each loadTable() creates a new
    * Dataset, so it must be closed after use to avoid memory leak.

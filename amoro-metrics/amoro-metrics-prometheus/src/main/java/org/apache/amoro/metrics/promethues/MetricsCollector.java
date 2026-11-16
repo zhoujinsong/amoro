@@ -63,6 +63,26 @@ public class MetricsCollector extends Collector {
 
   /**
    * @param metrics global metric set to expose.
+   * @param metricFilter regex filter deciding which metrics are exposed; {@link
+   *     MetricFilter#ACCEPT_ALL} exposes everything.
+   */
+  public MetricsCollector(MetricSet metrics, MetricFilter metricFilter) {
+    this(metrics, metricFilter, false, false);
+  }
+
+  /**
+   * @param metrics global metric set to expose.
+   * @param skipZeroCounters when {@code true}, Counter samples whose current value equals 0 are
+   *     dropped from the {@code /metrics} response.
+   * @param skipZeroGauges when {@code true}, Gauge samples whose current value equals 0 are dropped
+   *     from the {@code /metrics} response.
+   */
+  public MetricsCollector(MetricSet metrics, boolean skipZeroCounters, boolean skipZeroGauges) {
+    this(metrics, MetricFilter.ACCEPT_ALL, skipZeroCounters, skipZeroGauges);
+  }
+
+  /**
+   * @param metrics global metric set to expose.
    * @param skipZeroCounters when {@code true}, Counter samples whose current value equals 0 are
    *     dropped from the {@code /metrics} response.
    * @param skipZeroGauges when {@code true}, Gauge samples whose current value equals 0 are dropped

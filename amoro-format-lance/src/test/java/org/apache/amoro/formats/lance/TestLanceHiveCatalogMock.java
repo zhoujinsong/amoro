@@ -35,6 +35,7 @@ import static org.mockito.Mockito.when;
 import org.apache.amoro.AlreadyExistsException;
 import org.apache.amoro.NoSuchDatabaseException;
 import org.apache.amoro.NoSuchTableException;
+import org.apache.amoro.table.TableIdentifier;
 import org.apache.arrow.memory.BufferAllocator;
 import org.apache.arrow.memory.RootAllocator;
 import org.junit.Before;
@@ -44,6 +45,8 @@ import org.lance.namespace.errors.NamespaceAlreadyExistsException;
 import org.lance.namespace.errors.NamespaceNotFoundException;
 import org.lance.namespace.errors.TableNotFoundException;
 import org.lance.namespace.model.CreateNamespaceRequest;
+import org.lance.namespace.model.DeclareTableRequest;
+import org.lance.namespace.model.DeclareTableResponse;
 import org.lance.namespace.model.DeregisterTableRequest;
 import org.lance.namespace.model.DeregisterTableResponse;
 import org.lance.namespace.model.DescribeTableRequest;
@@ -402,6 +405,26 @@ public class TestLanceHiveCatalogMock {
     assertEquals(Arrays.asList(TEST_CATALOG, TEST_DATABASE, TEST_TABLE), captor.getValue().getId());
   }
 
+  /**
+   * The happy path resolves the table with a single describeTable; the databaseExists probe is only
+   * used to disambiguate the not-found branch.
+   */
+  @Test
+  public void testLoadTableExistingDoesNotProbeDatabaseExists() {
+    DescribeTableResponse response = mock(DescribeTableResponse.class);
+    when(response.getLocation()).thenReturn("cosn://bucket-123/path/to/table.lance");
+    when(mockNamespace.describeTable(any(DescribeTableRequest.class))).thenReturn(response);
+
+    try {
+      catalog.loadTable(TEST_DATABASE, TEST_TABLE);
+    } catch (Throwable expected) {
+      // Dataset.open() requires the JNI native library; only call counts are asserted here.
+    }
+
+    verify(mockNamespace, times(1)).describeTable(any(DescribeTableRequest.class));
+    verify(mockNamespace, never()).namespaceExists(any(NamespaceExistsRequest.class));
+  }
+
   // ==================== getTableLocation Tests ====================
 
   @Test
@@ -421,6 +444,23 @@ public class TestLanceHiveCatalogMock {
         ArgumentCaptor.forClass(DescribeTableRequest.class);
     verify(mockNamespace).describeTable(captor.capture());
     assertEquals(Arrays.asList(TEST_CATALOG, TEST_DATABASE, TEST_TABLE), captor.getValue().getId());
+  }
+
+  /**
+   * HMS locations are stored as {@code cosn://} (Hive cannot resolve {@code cos://}), but the value
+   * handed to the Lance SDK must be rewritten to {@code cos://}.
+   */
+  @Test
+  public void testGetTableLocationRewritesCosnToCosForLanceSdk() {
+    DescribeTableResponse response = mock(DescribeTableResponse.class);
+    when(response.getLocation()).thenReturn("cosn://bucket-123/path/to/table.lance");
+    when(mockNamespace.describeTable(any(DescribeTableRequest.class))).thenReturn(response);
+
+    String location = catalog.getTableLocation(TEST_DATABASE, TEST_TABLE);
+
+    assertTrue(
+        "HMS cosn:// locations must be rewritten to cos:// for the Lance SDK, actual: " + location,
+        location.startsWith("cos://"));
   }
 
   @Test
@@ -489,5 +529,45 @@ public class TestLanceHiveCatalogMock {
     List<ListTablesRequest> requests = captor.getAllValues();
     assertEquals(Arrays.asList(TEST_CATALOG, "db"), requests.get(0).getId());
     assertEquals(Arrays.asList(TEST_CATALOG, "db"), requests.get(1).getId());
+  }
+
+  // ==================== declareTable scheme Tests ====================
+
+  /**
+   * HMS/ Hadoop FileSystem cannot resolve {@code cos://}, so the location persisted to HMS must use
+   * {@code cosn://}; the response handed back to callers is rewritten to {@code cos://} for the
+   * Lance SDK.
+   */
+  @Test
+  public void testDeclareTableWritesCosnToHmsAndReturnsCos() {
+    // declareTable guards against an existing table first; a mock returns normally, which would
+    // look like "exists", so make the tableExists check report "not found".
+    doThrow(new TableNotFoundException("not found"))
+        .when(mockNamespace)
+        .tableExists(any(TableExistsRequest.class));
+
+    // Use a real response so that the catalog's setLocation(...) rewrite is observable.
+    DeclareTableResponse mockResponse = new DeclareTableResponse();
+    mockResponse.setLocation("cosn://bucket-123/path/to/table.lance");
+    when(mockNamespace.declareTable(any(DeclareTableRequest.class))).thenReturn(mockResponse);
+
+    Map<String, String> tableProperties = new HashMap<>();
+    DeclareTableResponse response =
+        catalog.declareTable(
+            TableIdentifier.of(TEST_CATALOG, TEST_DATABASE, TEST_TABLE),
+            "cosn://bucket-123/path/to/table.lance",
+            tableProperties);
+
+    // 1. What was sent to HMS keeps the cosn:// scheme Hive needs.
+    ArgumentCaptor<DeclareTableRequest> captor = ArgumentCaptor.forClass(DeclareTableRequest.class);
+    verify(mockNamespace).declareTable(captor.capture());
+    assertTrue(
+        "HMS must receive a cosn:// location, actual: " + captor.getValue().getLocation(),
+        captor.getValue().getLocation().startsWith("cosn://"));
+
+    // 2. What the caller receives is usable by the Lance SDK.
+    assertTrue(
+        "callers must receive a cos:// location, actual: " + response.getLocation(),
+        response.getLocation().startsWith("cos://"));
   }
 }
