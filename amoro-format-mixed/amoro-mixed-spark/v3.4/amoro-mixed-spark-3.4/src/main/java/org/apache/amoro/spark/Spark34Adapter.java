@@ -16,14 +16,6 @@
  * limitations under the License.
  */
 
-<<<<<<<< HEAD:amoro-common/src/main/java/org/apache/amoro/utils/ThrowableFunction.java
-package org.apache.amoro.utils;
-
-@FunctionalInterface
-public interface ThrowableFunction<T, R> {
-
-  R apply(T t) throws Exception;
-========
 package org.apache.amoro.spark;
 
 import org.apache.amoro.spark.util.ExpressionHelper;
@@ -35,5 +27,4 @@ public class Spark34Adapter implements SparkAdapter {
   public ExpressionHelper expressions() {
     return expressionHelper;
   }
->>>>>>>> tencent-master:amoro-format-mixed/amoro-mixed-spark/v3.4/amoro-mixed-spark-3.4/src/main/java/org/apache/amoro/spark/Spark34Adapter.java
 }

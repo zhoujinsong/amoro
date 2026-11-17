@@ -201,6 +201,14 @@ const defaultPropertiesMap = {
   gravitino: ['uri', 'warehouse', 'iceberg-rest-uri', 'lance-rest-uri', 'header.Authorization', 'header.X-VPC-ID'],
 }
 
+const LANCE_EXCLUSIVE_TYPES = ['rest', 'hive']
+
+// Hive + Lance reads metastore uri and warehouse root from catalog properties.
+const HIVE_LANCE_PROPERTIES = ['uri', 'warehouse']
+const isHiveLance = computed(() => {
+  return formState.catalog.type === 'hive' && formState.tableFormatList.includes(tableFormatMap.LANCE)
+})
+
 watch(() => route.query, (value) => {
   value && initData()
 }, {
@@ -260,7 +268,11 @@ async function loadMetastoreCapabilities(loadTableFormats: boolean) {
   const options = (formats || []) as string[]
   tableFormatOptions.value = options
   if (loadTableFormats) {
-    formState.tableFormatList = [...options]
+    // Lance is opt-in: including it in the default would collapse the selection onto Lance.
+    const defaultFormats = LANCE_EXCLUSIVE_TYPES.includes(type)
+      ? options.filter(format => format !== tableFormatMap.LANCE)
+      : options
+    formState.tableFormatList = defaultFormats.length > 0 ? [...defaultFormats] : [...options]
   }
   const storageTypes = await getMetastoreStorageTypes(type)
   storageTypeOptions.value = (storageTypes || []).map((val: string) => ({
@@ -366,7 +378,10 @@ async function getConfigInfo() {
 
 async function changeProperties() {
   const properties = await propertiesRef.value.getPropertiesWithoputValidation()
-  const catalogKeys = defaultPropertiesMap[formState.catalog.type as keyof typeof defaultPropertiesMap] || []
+  const catalogKeys = [
+    ...(defaultPropertiesMap[formState.catalog.type as keyof typeof defaultPropertiesMap] || []),
+    ...(isHiveLance.value ? HIVE_LANCE_PROPERTIES : []),
+  ]
   catalogKeys.forEach((key) => {
     if (key && !properties[key]) {
       properties[key] = ''
@@ -453,12 +468,27 @@ const authTypeOptions = computed(() => {
 
 const isAuthDisabled = computed(() => formState.storageConfig['storage.type'] === 'Local')
 
+// REST + Lance needs no client-side object storage/auth; storage is server-managed.
+const isRestLance = computed(() => {
+  return formState.catalog.type === 'rest' && formState.tableFormatList.includes(tableFormatMap.LANCE)
+})
+
+// Lance whitelists S3/OSS/Local only; hide Hadoop while Lance is selected.
+const storageTypeOptionsView = computed(() => {
+  return formState.tableFormatList.includes(tableFormatMap.LANCE)
+    ? storageTypeOptions.value.filter(option => option.value !== 'Hadoop')
+    : storageTypeOptions.value
+})
+
 watch(
   () => formState.storageConfig['storage.type'],
   (storageType) => {
     if (storageType === 'Local') {
       if (isNewCatalog.value) {
-        formState.tableFormatList = [tableFormatMap.ICEBERG]
+        // Hive + Local only serves Lance; the other metastores still default to Iceberg.
+        formState.tableFormatList = formState.catalog.type === 'hive'
+          ? [tableFormatMap.LANCE]
+          : [tableFormatMap.ICEBERG]
       }
       if (!formState.authConfig['auth.type']) {
         formState.authConfig['auth.type'] = 'SIMPLE'
@@ -473,17 +503,30 @@ watch(
 
 watch(
   () => formState.tableFormatList,
-  (formats, oldFormats) => {
-    const isRest = formState.catalog.type === 'rest'
+  async (formats, oldFormats) => {
     const hasLance = formats.includes(tableFormatMap.LANCE)
 
-    if (isRest && hasLance && formats.length > 1) {
-      // If Lance was just added, keep only Lance; otherwise the user switched away from Lance.
+    if (LANCE_EXCLUSIVE_TYPES.includes(formState.catalog.type as string) && hasLance && formats.length > 1) {
+      // If Lance was just added, keep only Lance; otherwise drop the deselected Lance.
       const hadLance = oldFormats?.includes(tableFormatMap.LANCE)
       formState.tableFormatList = hadLance
         ? formats.filter(format => format !== tableFormatMap.LANCE)
         : [tableFormatMap.LANCE]
+      return
     }
+
+    // Skip while loading: changeProperties() would overwrite the just-loaded properties.
+    if (loading.value) {
+      return
+    }
+
+    // Hadoop is not whitelisted for Lance; fall back to the first supported storage type.
+    if (hasLance && formState.storageConfig['storage.type'] === 'Hadoop') {
+      formState.storageConfig['storage.type'] = storageTypeOptionsView.value[0]?.value || ''
+    }
+
+    // Use changeProperties(): a direct write drops the user's unsaved edits.
+    await changeProperties()
   },
 )
 
@@ -575,12 +618,20 @@ function handleSave() {
       loading.value = true
       const catalogParams = catalog
       getFileIdParams()
+      let storageConfigToSave = storageConfig
+      let authConfigToSave = authConfig
+      if (isRestLance.value) {
+        // Lance REST manages storage server-side; send a neutral S3 storage type
+        // (accepted by the backend REST+S3+LANCE whitelist) and no auth config.
+        storageConfigToSave = { 'storage.type': 'S3' }
+        authConfigToSave = {}
+      }
       await saveCatalogsSetting({
         isCreate: isNewCatalog.value,
         ...catalogParams,
         tableFormatList,
-        storageConfig,
-        authConfig,
+        storageConfig: storageConfigToSave,
+        authConfig: authConfigToSave,
         properties,
         tableProperties,
       } as any).then(() => {
@@ -716,126 +767,128 @@ onMounted(() => {
             />
             <span v-else>{{ formState.catalog.optimizerGroup }}</span>
           </a-form-item>
-          <a-form-item>
-            <p class="header">
-              {{ $t('storageConfigName') }}
-            </p>
-          </a-form-item>
-          <a-form-item :label="$t('type')" :name="['storageConfig', 'storage.type']" :rules="[{ required: isEdit }]">
-            <a-select
-              v-if="isEdit" v-model:value="formState.storageConfig['storage.type']"
-              :placeholder="placeholder.selectPh" :options="storageTypeOptions"
-            />
-            <span v-else class="config-value">{{ formState.storageConfig['storage.type'] }}</span>
-          </a-form-item>
-          <a-form-item
-            v-if="formState.storageConfig['storage.type'] === 'S3'" :label="$t('endpoint')"
-            :name="['storageConfig', 'storage.s3.endpoint']" :rules="[{ required: false }]"
-          >
-            <a-input v-if="isEdit" v-model:value="formState.storageConfig['storage.s3.endpoint']" />
-            <span v-else class="config-value">{{ formState.storageConfig['storage.s3.endpoint'] }}</span>
-          </a-form-item>
-          <a-form-item
-            v-if="formState.storageConfig['storage.type'] === 'S3'" :label="$t('region')"
-            :name="['storageConfig', 'storage.s3.region']" :rules="[{ required: false }]"
-          >
-            <a-input v-if="isEdit" v-model:value="formState.storageConfig['storage.s3.region']" />
-            <span v-else class="config-value">{{ formState.storageConfig['storage.s3.region'] }}</span>
-          </a-form-item>
-          <a-form-item
+          <template v-if="!isRestLance">
+            <a-form-item>
+              <p class="header">
+                {{ $t('storageConfigName') }}
+              </p>
+            </a-form-item>
+            <a-form-item :label="$t('type')" :name="['storageConfig', 'storage.type']" :rules="[{ required: isEdit }]">
+              <a-select
+                v-if="isEdit" v-model:value="formState.storageConfig['storage.type']"
+                :placeholder="placeholder.selectPh" :options="storageTypeOptionsView"
+              />
+              <span v-else class="config-value">{{ formState.storageConfig['storage.type'] }}</span>
+            </a-form-item>
+            <a-form-item
+              v-if="formState.storageConfig['storage.type'] === 'S3'" :label="$t('endpoint')"
+              :name="['storageConfig', 'storage.s3.endpoint']" :rules="[{ required: false }]"
+            >
+              <a-input v-if="isEdit" v-model:value="formState.storageConfig['storage.s3.endpoint']" />
+              <span v-else class="config-value">{{ formState.storageConfig['storage.s3.endpoint'] }}</span>
+            </a-form-item>
+            <a-form-item
+              v-if="formState.storageConfig['storage.type'] === 'S3'" :label="$t('region')"
+              :name="['storageConfig', 'storage.s3.region']" :rules="[{ required: false }]"
+            >
+              <a-input v-if="isEdit" v-model:value="formState.storageConfig['storage.s3.region']" />
+              <span v-else class="config-value">{{ formState.storageConfig['storage.s3.region'] }}</span>
+            </a-form-item>
+            <a-form-item
               v-if="formState.storageConfig['storage.type'] === 'OSS'" :label="$t('endpoint')"
               :name="['storageConfig', 'storage.oss.endpoint']" :rules="[{ required: false }]"
-          >
-            <a-input v-if="isEdit" v-model:value="formState.storageConfig['storage.oss.endpoint']" />
-            <span v-else class="config-value">{{ formState.storageConfig['storage.oss.endpoint'] }}</span>
-          </a-form-item>
-          <div v-if="formState.storageConfig['storage.type'] === 'Hadoop'">
-            <a-form-item
-              v-for="config in formState.storageConfigArray" :key="config.label" :label="config.label"
-              class="g-flex-ac"
             >
-              <a-upload
-                v-if="isEdit" v-model:file-list="config.fileList" name="file" accept=".xml"
-                :show-upload-list="false" :action="uploadUrl" :disabled="config.uploadLoading"
-                :headers="uploadHeaders"
-                @change="(args: UploadChangeParam<UploadFile<any>>) => uploadFile(args, config, 'STORAGE')"
-              >
-                <a-button type="primary" ghost :loading="config.uploadLoading" class="g-mr-12">
-                  {{ $t('upload')
-                  }}
-                </a-button>
-              </a-upload>
-              <span
-                v-if="config.isSuccess || config.fileName" class="config-value"
-                :class="{ 'view-active': !!config.fileUrl }" @click="viewFileDetail(config.fileUrl, config.fileName)"
-              >{{ config.fileName
-              }}</span>
+              <a-input v-if="isEdit" v-model:value="formState.storageConfig['storage.oss.endpoint']" />
+              <span v-else class="config-value">{{ formState.storageConfig['storage.oss.endpoint'] }}</span>
             </a-form-item>
-          </div>
-          <a-form-item>
-            <p class="header">
-              {{ $t('authenticationConfig') }}
-            </p>
-          </a-form-item>
-          <a-form-item :label="$t('type')" :name="['authConfig', 'auth.type']" :rules="[{ required: isEdit && !isAuthDisabled }]">
-            <a-select
-              v-if="isEdit" v-model:value="formState.authConfig['auth.type']"
-              :placeholder="placeholder.selectPh" :options="authTypeOptions" :disabled="isAuthDisabled"
-            />
-            <span v-else class="config-value">{{ formState.authConfig['auth.type'] }}</span>
-          </a-form-item>
-          <a-form-item
-            v-if="formState.authConfig['auth.type'] === 'SIMPLE'" :label="$t('hadoopUsername')"
-            :name="['authConfig', 'auth.simple.hadoop_username']" :rules="[{ required: isEdit && !isAuthDisabled }]"
-          >
-            <a-input v-if="isEdit" v-model:value="formState.authConfig['auth.simple.hadoop_username']" :disabled="isAuthDisabled" />
-            <span v-else class="config-value">{{ formState.authConfig['auth.simple.hadoop_username'] }}</span>
-          </a-form-item>
-          <a-form-item
-            v-if="formState.authConfig['auth.type'] === 'KERBEROS'" :label="$t('kerberosPrincipal')"
-            :name="['authConfig', 'auth.kerberos.principal']" :rules="[{ required: isEdit && !isAuthDisabled }]"
-          >
-            <a-input v-if="isEdit" v-model:value="formState.authConfig['auth.kerberos.principal']" :disabled="isAuthDisabled" />
-            <span v-else class="config-value">{{ formState.authConfig['auth.kerberos.principal'] }}</span>
-          </a-form-item>
-          <div v-if="formState.authConfig['auth.type'] === 'KERBEROS'">
+            <div v-if="formState.storageConfig['storage.type'] === 'Hadoop'">
+              <a-form-item
+                v-for="config in formState.storageConfigArray" :key="config.label" :label="config.label"
+                class="g-flex-ac"
+              >
+                <a-upload
+                  v-if="isEdit" v-model:file-list="config.fileList" name="file" accept=".xml"
+                  :show-upload-list="false" :action="uploadUrl" :disabled="config.uploadLoading"
+                  :headers="uploadHeaders"
+                  @change="(args: UploadChangeParam<UploadFile<any>>) => uploadFile(args, config, 'STORAGE')"
+                >
+                  <a-button type="primary" ghost :loading="config.uploadLoading" class="g-mr-12">
+                    {{ $t('upload')
+                    }}
+                  </a-button>
+                </a-upload>
+                <span
+                  v-if="config.isSuccess || config.fileName" class="config-value"
+                  :class="{ 'view-active': !!config.fileUrl }" @click="viewFileDetail(config.fileUrl, config.fileName)"
+                >{{ config.fileName
+                }}</span>
+              </a-form-item>
+            </div>
+            <a-form-item>
+              <p class="header">
+                {{ $t('authenticationConfig') }}
+              </p>
+            </a-form-item>
+            <a-form-item :label="$t('type')" :name="['authConfig', 'auth.type']" :rules="[{ required: isEdit && !isAuthDisabled }]">
+              <a-select
+                v-if="isEdit" v-model:value="formState.authConfig['auth.type']"
+                :placeholder="placeholder.selectPh" :options="authTypeOptions" :disabled="isAuthDisabled"
+              />
+              <span v-else class="config-value">{{ formState.authConfig['auth.type'] }}</span>
+            </a-form-item>
             <a-form-item
-              v-for="config in formState.authConfigArray" :key="config.label" :label="config.label"
-              class="g-flex-ac"
+              v-if="formState.authConfig['auth.type'] === 'SIMPLE'" :label="$t('hadoopUsername')"
+              :name="['authConfig', 'auth.simple.hadoop_username']" :rules="[{ required: isEdit && !isAuthDisabled }]"
             >
-              <a-upload
-                v-if="isEdit" v-model:file-list="config.fileList" name="file"
-                :accept="config.key === 'auth.kerberos.keytab' ? '.keytab' : '.conf'" :show-upload-list="false"
-                :action="uploadUrl" :disabled="config.uploadLoading"
-                :headers="uploadHeaders"
-                @change="(args: UploadChangeParam<UploadFile<any>>) => uploadFile(args, config)"
-              >
-                <a-button type="primary" ghost :loading="config.uploadLoading" class="g-mr-12">
-                  {{ $t('upload')
-                  }}
-                </a-button>
-              </a-upload>
-              <span
-                v-if="config.isSuccess || config.fileName" class="config-value auth-filename"
-                :class="{ 'view-active': !!config.fileUrl }" :title="config.fileName"
-                @click="viewFileDetail(config.fileUrl, config.fileName)"
-              >{{ config.fileName }}</span>
+              <a-input v-if="isEdit" v-model:value="formState.authConfig['auth.simple.hadoop_username']" :disabled="isAuthDisabled" />
+              <span v-else class="config-value">{{ formState.authConfig['auth.simple.hadoop_username'] }}</span>
             </a-form-item>
-          </div>
-          <a-form-item
-            v-if="formState.authConfig['auth.type'] === 'AK/SK'" :label="$t('accessKey')"
-            :name="['authConfig', 'auth.ak_sk.access_key']" :rules="[{ required: isEdit && !isAuthDisabled }]"
-          >
-            <a-input v-if="isEdit" v-model:value="formState.authConfig['auth.ak_sk.access_key']" :disabled="isAuthDisabled" />
-            <span v-else class="config-value">{{ formState.authConfig['auth.ak_sk.access_key'] }}</span>
-          </a-form-item>
-          <a-form-item
-            v-if="formState.authConfig['auth.type'] === 'AK/SK'" :label="$t('secretKey')"
-            :name="['authConfig', 'auth.ak_sk.secret_key']" :rules="[{ required: isEdit && !isAuthDisabled }]"
-          >
-            <a-input v-if="isEdit" v-model:value="formState.authConfig['auth.ak_sk.secret_key']" :disabled="isAuthDisabled" />
-            <span v-else class="config-value">{{ formState.authConfig['auth.ak_sk.secret_key'] }}</span>
-          </a-form-item>
+            <a-form-item
+              v-if="formState.authConfig['auth.type'] === 'KERBEROS'" :label="$t('kerberosPrincipal')"
+              :name="['authConfig', 'auth.kerberos.principal']" :rules="[{ required: isEdit && !isAuthDisabled }]"
+            >
+              <a-input v-if="isEdit" v-model:value="formState.authConfig['auth.kerberos.principal']" :disabled="isAuthDisabled" />
+              <span v-else class="config-value">{{ formState.authConfig['auth.kerberos.principal'] }}</span>
+            </a-form-item>
+            <div v-if="formState.authConfig['auth.type'] === 'KERBEROS'">
+              <a-form-item
+                v-for="config in formState.authConfigArray" :key="config.label" :label="config.label"
+                class="g-flex-ac"
+              >
+                <a-upload
+                  v-if="isEdit" v-model:file-list="config.fileList" name="file"
+                  :accept="config.key === 'auth.kerberos.keytab' ? '.keytab' : '.conf'" :show-upload-list="false"
+                  :action="uploadUrl" :disabled="config.uploadLoading"
+                  :headers="uploadHeaders"
+                  @change="(args: UploadChangeParam<UploadFile<any>>) => uploadFile(args, config)"
+                >
+                  <a-button type="primary" ghost :loading="config.uploadLoading" class="g-mr-12">
+                    {{ $t('upload')
+                    }}
+                  </a-button>
+                </a-upload>
+                <span
+                  v-if="config.isSuccess || config.fileName" class="config-value auth-filename"
+                  :class="{ 'view-active': !!config.fileUrl }" :title="config.fileName"
+                  @click="viewFileDetail(config.fileUrl, config.fileName)"
+                >{{ config.fileName }}</span>
+              </a-form-item>
+            </div>
+            <a-form-item
+              v-if="formState.authConfig['auth.type'] === 'AK/SK'" :label="$t('accessKey')"
+              :name="['authConfig', 'auth.ak_sk.access_key']" :rules="[{ required: isEdit && !isAuthDisabled }]"
+            >
+              <a-input v-if="isEdit" v-model:value="formState.authConfig['auth.ak_sk.access_key']" :disabled="isAuthDisabled" />
+              <span v-else class="config-value">{{ formState.authConfig['auth.ak_sk.access_key'] }}</span>
+            </a-form-item>
+            <a-form-item
+              v-if="formState.authConfig['auth.type'] === 'AK/SK'" :label="$t('secretKey')"
+              :name="['authConfig', 'auth.ak_sk.secret_key']" :rules="[{ required: isEdit && !isAuthDisabled }]"
+            >
+              <a-input v-if="isEdit" v-model:value="formState.authConfig['auth.ak_sk.secret_key']" :disabled="isAuthDisabled" />
+              <span v-else class="config-value">{{ formState.authConfig['auth.ak_sk.secret_key'] }}</span>
+            </a-form-item>
+          </template>
           <a-form-item>
             <p class="header">
               {{ $t('properties') }}

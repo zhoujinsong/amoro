@@ -62,7 +62,7 @@ public class HudiHadoopCatalog implements FormatCatalog {
 
     Preconditions.checkArgument(
         this.properties.containsKey(CatalogMetaProperties.KEY_WAREHOUSE),
-        "Lack required property: {}",
+        "Lack required property: %s",
         CatalogMetaProperties.KEY_WAREHOUSE);
     String warehouse = this.properties.get(CatalogMetaProperties.KEY_WAREHOUSE);
     this.warehouse = new Path(warehouse);
@@ -187,7 +187,7 @@ public class HudiHadoopCatalog implements FormatCatalog {
           try {
             items = fs.listStatus(databasePath);
           } catch (FileNotFoundException e) {
-            throw new NoSuchDatabaseException("Database: " + database + " is not exists", e);
+            throw new NoSuchDatabaseException("Database: " + database + " does not exist", e);
           }
           if (items == null || items.length == 0) {
             return Lists.newArrayList();
@@ -232,7 +232,7 @@ public class HudiHadoopCatalog implements FormatCatalog {
           if (isHoodieTableBase(fs, tablePath)) {
             return tablePath.toString();
           }
-          throw new NoSuchTableException(database + "." + table + " is not exists");
+          throw new NoSuchTableException(database + "." + table + " does not exist");
         });
   }
 
