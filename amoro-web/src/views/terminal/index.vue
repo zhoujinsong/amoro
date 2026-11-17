@@ -386,6 +386,7 @@ export default defineComponent({
                   <span class="label">{{ $t('use') }}</span>
                   <a-select
                     v-model:value="curCatalog" style="width: 200px" :options="catalogOptions"
+                    :show-search="true" option-filter-prop="label"
                     @change="changeUseCatalog"
                   />
                 </div>
@@ -428,8 +429,8 @@ export default defineComponent({
                     readOnly,
                     minimap: { enabled: false },
                   }"
-                  @ready="handleEditorReady"
-                  @load-error="handleEditorLoadError"
+                @ready="handleEditorReady"
+                @load-error="handleEditorLoadError"
                 />
               </div>
             </div>

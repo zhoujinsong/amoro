@@ -874,113 +874,144 @@ public class DefaultTableService extends PersistentBase implements TableService 
       }
     }
 
-    Map<String, String> properties = table.properties();
-    if (!tableRuntimeFactory.accept(serverTableIdentifier, properties).isPresent()) {
-      LOG.debug(
-          "Skip creating table runtime for table {} because its format is not supported",
-          serverTableIdentifier);
-      return false;
-    }
+    try {
+      Map<String, String> properties = table.properties();
+      if (!tableRuntimeFactory.accept(serverTableIdentifier, properties).isPresent()) {
+        LOG.debug(
+            "Skip creating table runtime for table {} because its format is not supported",
+            serverTableIdentifier);
+        return false;
+      }
 
-    TableRuntimeMeta meta = new TableRuntimeMeta();
-    meta.setTableId(serverTableIdentifier.getId());
-    meta.setTableConfig(properties);
-    TableConfiguration configuration = TableConfigurations.parseTableConfig(properties);
-    meta.setStatusCode(OptimizingStatus.IDLE.getCode());
-    meta.setGroupName(configuration.getOptimizingConfig().getOptimizerGroup());
-    meta.setTableSummary(new TableSummary());
+      TableRuntimeMeta meta = new TableRuntimeMeta();
+      meta.setTableId(serverTableIdentifier.getId());
+      meta.setTableConfig(properties);
+      TableConfiguration configuration = TableConfigurations.parseTableConfig(properties);
+      meta.setStatusCode(OptimizingStatus.IDLE.getCode());
+      meta.setGroupName(configuration.getOptimizingConfig().getOptimizerGroup());
+      meta.setTableSummary(new TableSummary());
 
-    // In master-slave mode (fully wired), assign bucketId to the table if it's not assigned yet.
-    // Only leader node should assign bucketIds; follower may still persist the table with null
-    // bucketId (e.g. onTableCreated on follower), and leader will assign later via exploration.
-    if (isMasterSlaveMode && haContainer != null && bucketAssignStore != null) {
-      if (haContainer.hasLeadership()) {
-        TableRuntimeMeta existingMeta =
-            getAs(
-                TableRuntimeMapper.class,
-                mapper -> mapper.selectRuntime(serverTableIdentifier.getId()));
-        if (existingMeta != null) {
-          // Runtime already exists (e.g. inserted by follower with null bucketId)
-          if (existingMeta.getBucketId() != null) {
-            return true; // already assigned
+      // In master-slave mode (fully wired), assign bucketId to the table if it's not assigned yet.
+      // Only leader node should assign bucketIds; follower may still persist the table with null
+      // bucketId (e.g. onTableCreated on follower), and leader will assign later via exploration.
+      if (isMasterSlaveMode && haContainer != null && bucketAssignStore != null) {
+        if (haContainer.hasLeadership()) {
+          TableRuntimeMeta existingMeta =
+              getAs(
+                  TableRuntimeMapper.class,
+                  mapper -> mapper.selectRuntime(serverTableIdentifier.getId()));
+          if (existingMeta != null) {
+            // Runtime already exists (e.g. inserted by follower with null bucketId)
+            if (existingMeta.getBucketId() != null) {
+              return true; // already assigned
+            }
+            // Existing row with null bucket_id: assign and update atomically so that concurrent
+            // table-explorer threads reading identical DB counts cannot select the same bucket.
+            synchronized (bucketAssignLock) {
+              String assignedBucketId = assignBucketIdForTable();
+              if (assignedBucketId != null) {
+                long updated =
+                    updateAs(
+                        TableRuntimeMapper.class,
+                        mapper ->
+                            mapper.updateBucketIdIfNull(
+                                serverTableIdentifier.getId(), assignedBucketId));
+                if (updated == 1) {
+                  LOG.info(
+                      "Assigned bucketId {} to existing table {} (was null)",
+                      assignedBucketId,
+                      serverTableIdentifier);
+                } else {
+                  LOG.debug(
+                      "Skipped backfill bucketId {} for table {} (row missing or bucket_id already set)",
+                      assignedBucketId,
+                      serverTableIdentifier);
+                }
+              }
+            }
+            return true; // handled existing row (assigned or failed to assign)
           }
-          // Existing row with null bucket_id: assign and update atomically so that concurrent
-          // table-explorer threads reading identical DB counts cannot select the same bucket.
+          // New table: assign bucket and insert runtime atomically so that concurrent threads
+          // cannot read identical DB counts and select the same bucket.
           synchronized (bucketAssignLock) {
             String assignedBucketId = assignBucketIdForTable();
             if (assignedBucketId != null) {
-              long updated =
-                  updateAs(
-                      TableRuntimeMapper.class,
-                      mapper ->
-                          mapper.updateBucketIdIfNull(
-                              serverTableIdentifier.getId(), assignedBucketId));
-              if (updated == 1) {
-                LOG.info(
-                    "Assigned bucketId {} to existing table {} (was null)",
-                    assignedBucketId,
-                    serverTableIdentifier);
-              } else {
-                LOG.debug(
-                    "Skipped backfill bucketId {} for table {} (row missing or bucket_id already set)",
-                    assignedBucketId,
-                    serverTableIdentifier);
-              }
+              meta.setBucketId(assignedBucketId);
+              LOG.info("Assigned bucketId {} to table {}", assignedBucketId, serverTableIdentifier);
+            } else {
+              LOG.warn(
+                  "Failed to assign bucketId to table {}, will be assigned later",
+                  serverTableIdentifier);
             }
+            doAs(TableRuntimeMapper.class, mapper -> mapper.insertRuntime(meta));
           }
-          return true; // handled existing row (assigned or failed to assign)
+          return true;
         }
-        // New table: assign bucket and insert runtime atomically so that concurrent threads
-        // cannot read identical DB counts and select the same bucket.
-        synchronized (bucketAssignLock) {
-          String assignedBucketId = assignBucketIdForTable();
-          if (assignedBucketId != null) {
-            meta.setBucketId(assignedBucketId);
-            LOG.info("Assigned bucketId {} to table {}", assignedBucketId, serverTableIdentifier);
-          } else {
-            LOG.warn(
-                "Failed to assign bucketId to table {}, will be assigned later",
-                serverTableIdentifier);
-          }
-          doAs(TableRuntimeMapper.class, mapper -> mapper.insertRuntime(meta));
-        }
+        // Follower: persist the table with null bucketId; leader will assign later.
+        doAs(TableRuntimeMapper.class, mapper -> mapper.insertRuntime(meta));
         return true;
       }
-      // Follower: persist the table with null bucketId; leader will assign later.
-      doAs(TableRuntimeMapper.class, mapper -> mapper.insertRuntime(meta));
-      return true;
-    }
 
-    Lock registrationLock = tableRegistrationLocks.get(serverTableIdentifier.getId());
-    registrationLock.lock();
-    try {
-      // Creation callbacks and catalog exploration may both discover the same new table.
-      // Keep the check, persistence and publication atomic with respect to other registrations.
-      if (tableRuntimeMap.containsKey(serverTableIdentifier.getId())) {
-        return false;
+      Lock registrationLock = tableRegistrationLocks.get(serverTableIdentifier.getId());
+      registrationLock.lock();
+      try {
+        // Creation callbacks and catalog exploration may both discover the same new table.
+        // Keep the check, persistence and publication atomic with respect to other registrations.
+        if (tableRuntimeMap.containsKey(serverTableIdentifier.getId())) {
+          return false;
+        }
+        doAs(TableRuntimeMapper.class, mapper -> mapper.insertRuntime(meta));
+
+        // Only skip local runtime creation when master-slave mode is fully wired (bucketAssignStore
+        // is non-null). When bucketAssignStore is null (e.g. 3-arg test constructor), fall through
+        // and create the runtime in memory as in non-master-slave mode.
+
+        Optional<TableRuntime> tableRuntimeOpt =
+            createTableRuntime(serverTableIdentifier, meta, Collections.emptyList());
+        if (!tableRuntimeOpt.isPresent()) {
+          LOG.warn("No available table runtime factory found for table {}", serverTableIdentifier);
+          return false;
+        }
+
+        TableRuntime tableRuntime = tableRuntimeOpt.get();
+        tableRuntimeMap.put(serverTableIdentifier.getId(), tableRuntime);
+        tableRuntime.registerMetric(MetricManager.getInstance().getGlobalRegistry());
+        if (headHandler != null) {
+          headHandler.fireTableAdded(table, tableRuntime);
+        }
+        return true;
+      } finally {
+        registrationLock.unlock();
       }
-      doAs(TableRuntimeMapper.class, mapper -> mapper.insertRuntime(meta));
-
-      // Only skip local runtime creation when master-slave mode is fully wired (bucketAssignStore
-      // is non-null). When bucketAssignStore is null (e.g. 3-arg test constructor), fall through
-      // and create the runtime in memory as in non-master-slave mode.
-
-      Optional<TableRuntime> tableRuntimeOpt =
-          createTableRuntime(serverTableIdentifier, meta, Collections.emptyList());
-      if (!tableRuntimeOpt.isPresent()) {
-        LOG.warn("No available table runtime factory found for table {}", serverTableIdentifier);
-        return false;
-      }
-
-      TableRuntime tableRuntime = tableRuntimeOpt.get();
-      tableRuntimeMap.put(serverTableIdentifier.getId(), tableRuntime);
-      tableRuntime.registerMetric(MetricManager.getInstance().getGlobalRegistry());
-      if (headHandler != null) {
-        headHandler.fireTableAdded(table, tableRuntime);
-      }
-      return true;
     } finally {
-      registrationLock.unlock();
+      // Lance Dataset (org.lance.Dataset) holds ArrowBuf/native memory that is not reclaimed by
+      // GC. The table loaded above is only used to read properties and notify handlers (nobody
+      // retains the AmoroTable afterwards), so close the dataset here to avoid leaking native
+      // memory on every newly synced table. See TableRuntimeRefreshExecutor.closeLanceDataset
+      // for the same pattern (reflection avoids a compile-time dependency on the lance module).
+      closeLanceDataset(table);
+    }
+  }
+
+  /**
+   * Close the Lance Dataset held by {@code table.originalTable()} (if any) to release ArrowBuf and
+   * native memory. Invoked via reflection to avoid a compile-time dependency on the lance module.
+   *
+   * <p>Lance Dataset is opened without an explicit allocator (selfManagedAllocator=true), so
+   * Dataset.close() releases all off-heap memory owned by the Dataset.
+   */
+  private void closeLanceDataset(AmoroTable<?> table) {
+    if (table == null || !TableFormat.LANCE.equals(table.format())) {
+      return;
+    }
+    Object dataset = table.originalTable();
+    if (dataset == null) {
+      return;
+    }
+    try {
+      dataset.getClass().getMethod("close").invoke(dataset);
+    } catch (Exception e) {
+      LOG.warn("Failed to close Lance dataset for {}", table.id(), e);
     }
   }
 

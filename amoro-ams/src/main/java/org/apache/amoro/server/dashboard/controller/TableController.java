@@ -35,6 +35,7 @@ import org.apache.amoro.hive.utils.HiveTableUtil;
 import org.apache.amoro.hive.utils.UpgradeHiveTableUtil;
 import org.apache.amoro.mixed.CatalogLoader;
 import org.apache.amoro.process.ProcessStatus;
+import org.apache.amoro.process.ProcessTaskStatus;
 import org.apache.amoro.properties.CatalogMetaProperties;
 import org.apache.amoro.properties.HiveTableProperties;
 import org.apache.amoro.server.catalog.CatalogManager;
@@ -463,6 +464,7 @@ public class TableController {
     String processId = ctx.pathParam("processId");
     Integer pageSize = getPageSize(ctx);
     Integer page = getPage(ctx, pageSize);
+    String status = ctx.queryParam("status");
 
     int offset = (page - 1) * pageSize;
     int limit = pageSize;
@@ -471,6 +473,16 @@ public class TableController {
     List<OptimizingTaskInfo> optimizingTaskInfos =
         tableDescriptor.getOptimizingProcessTaskInfos(
             tableIdentifier.buildTableIdentifier(), processId);
+
+    // Filter in memory for now; push the predicate down to the mapper once the query supports it.
+    ProcessTaskStatus taskStatus =
+        StringUtils.isBlank(status) ? null : ProcessTaskStatus.valueOf(status);
+    if (taskStatus != null) {
+      optimizingTaskInfos =
+          optimizingTaskInfos.stream()
+              .filter(taskInfo -> taskInfo.getStatus() == taskStatus)
+              .collect(Collectors.toList());
+    }
 
     PageResult<OptimizingTaskInfo> pageResult = PageResult.of(optimizingTaskInfos, offset, limit);
     ctx.json(OkResponse.of(pageResult));
@@ -493,15 +505,19 @@ public class TableController {
         ctx.queryParamAsClass("operation", String.class)
             .getOrDefault(OperationType.ALL.displayName());
     OperationType operationType = OperationType.of(operation);
+    Preconditions.checkArgument(page >= 1, "page[%s] must >= 1", page);
+    Preconditions.checkArgument(pageSize >= 0, "pageSize[%s] must >= 0", pageSize);
+    int offset = Math.multiplyExact(page - 1, pageSize);
 
-    List<AmoroSnapshotsOfTable> snapshotsOfTables =
+    Pair<List<AmoroSnapshotsOfTable>, Integer> snapshotsOfTables =
         tableDescriptor.getSnapshots(
             TableIdentifier.of(catalog, database, tableName).buildTableIdentifier(),
             ref,
-            operationType);
-    int offset = (page - 1) * pageSize;
+            operationType,
+            pageSize,
+            offset);
     PageResult<AmoroSnapshotsOfTable> pageResult =
-        PageResult.of(snapshotsOfTables, offset, pageSize);
+        PageResult.of(snapshotsOfTables.getLeft(), snapshotsOfTables.getRight());
     ctx.json(OkResponse.of(pageResult));
   }
 

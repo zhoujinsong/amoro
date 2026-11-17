@@ -22,7 +22,7 @@
     <parent>
         <groupId>org.apache.amoro</groupId>
         <artifactId>amoro-mixed-spark_${scala.binary.version}</artifactId>
-        <version>tclake-0.9.0-163-SNAPSHOT</version>        <relativePath>../../pom.xml</relativePath>
+        <version>tclake-0.9.0-175-SNAPSHOT</version>        <relativePath>../../pom.xml</relativePath>
     </parent>
 
     <artifactId>amoro-format-mixed-spark-3.3_${scala.binary.version}</artifactId>

@@ -475,25 +475,33 @@ public class OptimizingQueue extends PersistentBase {
       if (table.format() == TableFormat.ICEBERG) {
         IcebergMaintenanceCompatibility.checkSupported((Table) table.originalTable());
       }
-      DefaultTableRuntime refreshedRuntime = tableRuntime.refresh(table);
-      // 在refresh之后、创建planner之前，临时启用优化配置
-      // 因为refresh会从表属性重新读取config，所以必须在refresh之后设置
-      if (isForceTrigger) {
-        // 重新记录refresh后的enabled状态（refresh可能从表属性重新读取了config）
-        originalEnabled = refreshedRuntime.getOptimizingConfig().isEnabled();
-        refreshedRuntime.getOptimizingConfig().setEnabled(true);
-      }
-      AbstractOptimizingPlanner planner =
-          IcebergTableUtil.createOptimizingPlanner(
-              refreshedRuntime,
-              (MixedTable) table.originalTable(),
-              getAvailableCore(),
-              maxInputSizePerThread());
-      if (planner.isNecessary()) {
-        return new TableOptimizingProcess(planner, tableRuntime);
-      } else {
-        tableRuntime.completeEmptyProcess();
-        return null;
+      try {
+        DefaultTableRuntime refreshedRuntime = tableRuntime.refresh(table);
+        // 在refresh之后、创建planner之前，临时启用优化配置
+        // 因为refresh会从表属性重新读取config，所以必须在refresh之后设置
+        if (isForceTrigger) {
+          // 重新记录refresh后的enabled状态（refresh可能从表属性重新读取了config）
+          originalEnabled = refreshedRuntime.getOptimizingConfig().isEnabled();
+          refreshedRuntime.getOptimizingConfig().setEnabled(true);
+        }
+        AbstractOptimizingPlanner planner =
+            IcebergTableUtil.createOptimizingPlanner(
+                refreshedRuntime,
+                (MixedTable) table.originalTable(),
+                getAvailableCore(),
+                maxInputSizePerThread());
+        if (planner.isNecessary()) {
+          return new TableOptimizingProcess(planner, tableRuntime);
+        } else {
+          tableRuntime.completeEmptyProcess();
+          return null;
+        }
+      } finally {
+        // Lance tables can reach here via manual force-trigger (which bypasses the
+        // optimizing-enabled check); the (MixedTable) cast below would then throw, leaking the
+        // native memory held by the Lance Dataset. Close it defensively — a no-op for
+        // non-Lance formats. Reflection avoids a compile-time dependency on the lance module.
+        closeLanceDataset(table);
       }
     } catch (UnsupportedTableException e) {
       tableRuntime.suspendUnsupportedOptimizing();
@@ -517,6 +525,26 @@ public class OptimizingQueue extends PersistentBase {
 
   public void ackTask(OptimizingTaskId taskId, OptimizerThread thread) {
     findProcess(taskId).ackTask(taskId, thread);
+  }
+
+  /**
+   * Close the Lance Dataset held by {@code table.originalTable()} (if any) to release ArrowBuf and
+   * native memory. No-op for non-Lance formats. Invoked via reflection to avoid a compile-time
+   * dependency on the lance module (same pattern as TableRuntimeRefreshExecutor.closeLanceDataset).
+   */
+  private void closeLanceDataset(AmoroTable<?> table) {
+    if (table == null || !TableFormat.LANCE.equals(table.format())) {
+      return;
+    }
+    Object dataset = table.originalTable();
+    if (dataset == null) {
+      return;
+    }
+    try {
+      dataset.getClass().getMethod("close").invoke(dataset);
+    } catch (Exception e) {
+      LOG.warn("Failed to close Lance dataset for {}", table.id(), e);
+    }
   }
 
   public void completeTask(OptimizerThread thread, OptimizingTaskResult result) {

@@ -28,7 +28,7 @@
 
     <groupId>org.apache.amoro</groupId>
     <artifactId>amoro-parent</artifactId>
-    <version>tclake-0.9.0-163-SNAPSHOT</version>
+    <version>tclake-0.9.0-175-SNAPSHOT</version>
     <packaging>pom</packaging>
 
     <name>Amoro Project Parent</name>
@@ -165,7 +165,7 @@
         <guava.version>32.1.1-jre</guava.version>
         <guava-hive.version>32.1.1-jre</guava-hive.version>
         <hudi.version>0.14.1</hudi.version>
-        <lance.version>6.0.1-glibc228-SNAPSHOT</lance.version>
+        <lance.version>6.0.1-glibc217-SNAPSHOT</lance.version>
         <lance-namespace.version>0.7.5</lance-namespace.version>
         <lance-namespace-impls.version>0.2.0</lance-namespace-impls.version>
         <pagehelper.version>6.1.0</pagehelper.version>
