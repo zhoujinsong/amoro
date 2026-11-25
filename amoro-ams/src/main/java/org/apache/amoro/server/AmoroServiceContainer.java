@@ -25,7 +25,6 @@ import io.javalin.http.Context;
 import io.javalin.http.HttpCode;
 import io.javalin.http.staticfiles.Location;
 import org.apache.amoro.Constants;
-import org.apache.amoro.OptimizerProperties;
 import org.apache.amoro.api.AmoroTableMetastore;
 import org.apache.amoro.api.OptimizingService;
 import org.apache.amoro.config.ConfigHelpers;
@@ -41,7 +40,6 @@ import org.apache.amoro.server.catalog.DefaultCatalogManager;
 import org.apache.amoro.server.dashboard.DashboardServer;
 import org.apache.amoro.server.dashboard.JavalinJsonMapper;
 import org.apache.amoro.server.dashboard.response.ErrorResponse;
-import org.apache.amoro.server.dashboard.utils.AmsUtil;
 import org.apache.amoro.server.ha.HighAvailabilityContainer;
 import org.apache.amoro.server.ha.HighAvailabilityContainerFactory;
 import org.apache.amoro.server.maintenance.DefaultManualMaintenanceService;
@@ -53,8 +51,8 @@ import org.apache.amoro.server.persistence.SqlSessionFactoryProvider;
 import org.apache.amoro.server.process.ProcessService;
 import org.apache.amoro.server.process.ProcessService.ExecuteEngineManager;
 import org.apache.amoro.server.process.TableProcessFactoryManager;
-import org.apache.amoro.server.resource.ContainerMetadata;
-import org.apache.amoro.server.resource.Containers;
+import org.apache.amoro.server.resource.ContainerManager;
+import org.apache.amoro.server.resource.ContainerRecord;
 import org.apache.amoro.server.resource.DefaultOptimizerManager;
 import org.apache.amoro.server.resource.OptimizerManager;
 import org.apache.amoro.server.scheduler.inline.InlineTableExecutors;
@@ -689,38 +687,25 @@ public class AmoroServiceContainer {
     private void initContainerConfig() {
       LOG.info("initializing container configuration...");
       JsonNode containers = yamlConfig.get(AmoroManagementConf.CONTAINER_LIST);
-      List<ContainerMetadata> containerList = new ArrayList<>();
+      List<ContainerRecord> fileDefinitions = new ArrayList<>();
       if (containers != null && containers.isArray()) {
         for (final JsonNode containerConfig : containers) {
-          ContainerMetadata container =
-              new ContainerMetadata(
-                  containerConfig.get(AmoroManagementConf.CONTAINER_NAME).asText(),
-                  containerConfig.get(AmoroManagementConf.CONTAINER_IMPL).asText());
-
           Map<String, String> containerProperties =
               new HashMap<>(
                   JacksonUtil.getMap(
                       containerConfig,
                       AmoroManagementConf.CONTAINER_PROPERTIES,
                       new TypeReference<Map<String, String>>() {}));
-
-          // put properties in config.yaml first.
-          containerProperties.put(OptimizerProperties.AMS_HOME, Environments.getHomePath());
-          containerProperties.putIfAbsent(
-              OptimizerProperties.AMS_OPTIMIZER_URI,
-              AmsUtil.getAMSThriftAddress(serviceConfig, Constants.THRIFT_OPTIMIZING_SERVICE_NAME));
-          // When master-slave mode is enabled, automatically inject the flag into container
-          // properties to ensure the -msm argument is correctly passed when starting optimizers.
-          if (serviceConfig.getBoolean(AmoroManagementConf.HA_USE_MASTER_SLAVE_MODE)) {
-            containerProperties.putIfAbsent(
-                OptimizerProperties.OPTIMIZER_MASTER_SLAVE_MODE_ENABLED, "true");
-          }
-          // put addition system properties
-          container.setProperties(containerProperties);
-          containerList.add(container);
+          fileDefinitions.add(
+              new ContainerRecord(
+                  containerConfig.get(AmoroManagementConf.CONTAINER_NAME).asText(),
+                  containerConfig.get(AmoroManagementConf.CONTAINER_IMPL).asText(),
+                  containerProperties));
         }
       }
-      Containers.init(containerList);
+      // ContainerManager merges config.yaml (read-only baseline) with DB definitions (DB wins),
+      // injects system properties, initializes the global registry and starts reconciliation.
+      ContainerManager.initialize(serviceConfig, fileDefinitions);
     }
   }
 

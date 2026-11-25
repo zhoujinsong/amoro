@@ -112,3 +112,46 @@ export function groupDeleteCheckAPI(params: { name: string }) {
 export function groupDeleteAPI(params: { name: string }) {
   return request.delete(`/api/ams/v1/optimize/resourceGroups/${params.name}`)
 }
+
+export interface IOptimizerContainer {
+  name: string
+  implClass: string
+  properties: { [prop: string]: string }
+  source: 'FILE' | 'DB'
+  referencedGroups: number
+  runningResources: number
+}
+
+export interface IOptimizerContainerPayload {
+  'name': string
+  'container-impl': string
+  'properties': { [prop: string]: string }
+}
+
+export function getOptimizerContainers() {
+  return request.get('api/ams/v1/optimize/containers')
+}
+
+export function getOptimizerContainer(name: string) {
+  return request.get(`api/ams/v1/optimize/containers/${encodeURIComponent(name)}`)
+}
+
+export function createOptimizerContainer(params: IOptimizerContainerPayload) {
+  return request.post('api/ams/v1/optimize/containers', params)
+}
+
+export function updateOptimizerContainer(name: string, params: IOptimizerContainerPayload) {
+  return request.put(`api/ams/v1/optimize/containers/${encodeURIComponent(name)}`, params)
+}
+
+export function deleteOptimizerContainer(name: string) {
+  return request.delete(`api/ams/v1/optimize/containers/${encodeURIComponent(name)}`)
+}
+
+export function checkOptimizerContainerDelete(name: string) {
+  return request.get(`api/ams/v1/optimize/containers/${encodeURIComponent(name)}/delete/check`)
+}
+
+export function validateOptimizerContainer(params: IOptimizerContainerPayload) {
+  return request.post('api/ams/v1/optimize/containers/validate', params)
+}

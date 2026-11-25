@@ -241,8 +241,8 @@ paths:
     get:
       tags:
         - Optimize
-      summary: Get containers
-      description: Get a list of containers
+      summary: Get container names (legacy)
+      description: Get a list of container names, kept for backward compatibility
       responses:
         '200':
           description: Successful response
@@ -257,6 +257,153 @@ paths:
                         type: array
                         items:
                           type: object
+  /api/ams/v1/optimize/containers:
+    get:
+      tags:
+        - Optimize
+      summary: List optimizer containers
+      description: List all containers merged from config.yaml (read-only baseline) and the database (DB overrides on name conflict). Sensitive properties are masked.
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Response'
+                  - type: object
+                    properties:
+                      result:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/ContainerInfo'
+    post:
+      tags:
+        - Optimize
+      summary: Create optimizer container
+      description: Create a container definition in the database and register it at runtime
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ContainerSpec'
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Response'
+        '400':
+          description: Invalid definition (unsupported implementation, invalid name, or duplicate name)
+  /api/ams/v1/optimize/containers/validate:
+    post:
+      tags:
+        - Optimize
+      summary: Validate optimizer container definition
+      description: Validate a container definition (name, implementation whitelist, system properties) without registering it
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ContainerSpec'
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Response'
+        '400':
+          description: Invalid definition
+  /api/ams/v1/optimize/containers/{name}:
+    parameters:
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+        description: The name of the container
+    get:
+      tags:
+        - Optimize
+      summary: Get optimizer container
+      description: Get one container definition with masked sensitive properties
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Response'
+                  - type: object
+                    properties:
+                      result:
+                        $ref: '#/components/schemas/ContainerInfo'
+        '400':
+          description: Container not found
+    put:
+      tags:
+        - Optimize
+      summary: Update optimizer container
+      description: Update a container definition (implementation class may change). Rejected while the container is still referenced by groups or running optimizers. A masked value (***) keeps the existing secret.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ContainerSpec'
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Response'
+        '400':
+          description: Invalid definition or container still in use
+    delete:
+      tags:
+        - Optimize
+      summary: Delete optimizer container
+      description: Delete a database-managed container definition; config.yaml-only definitions are read-only
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Response'
+        '400':
+          description: Container is read-only or still in use
+  /api/ams/v1/optimize/containers/{name}/delete/check:
+    parameters:
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+        description: The name of the container
+    get:
+      tags:
+        - Optimize
+      summary: Check optimizer container deletion
+      description: Check whether a database-managed container can be deleted
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Response'
+                  - type: object
+                    properties:
+                      result:
+                        type: boolean
   /api/ams/v1/health/status:
     get:
       tags:
@@ -1003,3 +1150,47 @@ components:
           type: object
           additionalProperties:
             type: string
+    ContainerSpec:
+      type: object
+      required:
+        - name
+        - container-impl
+      properties:
+        name:
+          type: string
+          description: Container name, matching ^[A-Za-z0-9_-]{1,50}$
+        container-impl:
+          type: string
+          description: ResourceContainer implementation class (built-in containers plus SPI-discovered implementations are whitelisted)
+        implClass:
+          type: string
+          description: Alternative field name for container-impl
+        properties:
+          type: object
+          additionalProperties:
+            type: string
+          description: Container properties; a value of *** keeps the existing secret on update
+    ContainerInfo:
+      type: object
+      properties:
+        name:
+          type: string
+        implClass:
+          type: string
+        properties:
+          type: object
+          additionalProperties:
+            type: string
+          description: Sensitive values are masked as ***
+        source:
+          type: string
+          enum:
+            - FILE
+            - DB
+          description: FILE = read-only config.yaml baseline, DB = API managed
+        referencedGroups:
+          type: integer
+          description: Number of optimizer groups referencing this container
+        runningResources:
+          type: integer
+          description: Number of running optimizer resources on this container

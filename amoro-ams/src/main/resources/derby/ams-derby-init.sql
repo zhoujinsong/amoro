@@ -310,3 +310,14 @@ CREATE TABLE bucket_assignments (
   node_heartbeat_ts  BIGINT        NOT NULL DEFAULT 0,
   PRIMARY KEY (cluster_name, node_key)
 );
+
+
+-- Optimizer containers managed via REST API (DB overrides config.yaml on name conflict)
+CREATE TABLE optimizer_container (
+  container_name  VARCHAR(100) NOT NULL,
+  impl_class      VARCHAR(256) NOT NULL,
+  properties      CLOB(64m),
+  create_time     TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  update_time     TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (container_name)
+);

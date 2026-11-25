@@ -23,7 +23,6 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import org.apache.amoro.hive.HMSMockServer;
-import org.apache.amoro.table.TableMetaStore;
 import org.apache.arrow.memory.RootAllocator;
 import org.apache.arrow.vector.types.pojo.ArrowType;
 import org.apache.arrow.vector.types.pojo.Field;
@@ -43,6 +42,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.lance.Dataset;
 import org.lance.namespace.LanceNamespace;
+import org.lance.namespace.hive3.Hive3Namespace;
 import org.lance.namespace.hive3.Hive3NamespaceConfig;
 import org.lance.namespace.model.DeclareTableRequest;
 import org.lance.namespace.model.DeclareTableResponse;
@@ -93,10 +93,18 @@ public class TestLanceHiveCatalog {
     Map<String, String> properties = new HashMap<>();
     properties.put("warehouse", hms.getWareHouseLocation());
     properties.put("uri", hms.hiveConf().get(HiveConf.ConfVars.METASTOREURIS.varname));
+    properties.put(
+        Hive3NamespaceConfig.ROOT, LanceProperties.normalizeRootUrl(hms.getWareHouseLocation()));
     properties.put(S3FileIOProperties.ENDPOINT, S3_ENDPOINT);
     properties.put(S3FileIOProperties.ACCESS_KEY_ID, "test-key");
     properties.put(S3FileIOProperties.SECRET_ACCESS_KEY, "test-secret");
-    catalog = new LanceHiveCatalog("lance_hive", properties, TableMetaStore.EMPTY);
+
+    // Match the production construction path in LanceCatalogFactory: a Hive3Namespace backed by
+    // the mock HMS configuration, plus the Arrow allocator shared with dataset operations.
+    Hive3Namespace namespace = new Hive3Namespace();
+    namespace.setHadoopConf(hms.hiveConf());
+    namespace.initialize(properties, allocator);
+    catalog = new LanceHiveCatalog("lance_hive", namespace, properties, allocator, hms.hiveConf());
   }
 
   @BeforeEach

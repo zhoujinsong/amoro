@@ -329,3 +329,14 @@ CREATE TABLE IF NOT EXISTS bucket_assignments (
   node_heartbeat_ts  BIGINT       NOT NULL DEFAULT 0 COMMENT 'Per-node heartbeat timestamp updated only by the owning node (ms since epoch)',
   PRIMARY KEY (cluster_name, node_key)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='Bucket ID assignments per AMS node for master-slave mode';
+
+
+-- Optimizer containers managed via REST API (DB overrides config.yaml on name conflict)
+CREATE TABLE IF NOT EXISTS optimizer_container (
+  container_name  VARCHAR(100) NOT NULL COMMENT 'Optimizer container name',
+  impl_class      VARCHAR(256) NOT NULL COMMENT 'ResourceContainer implementation class',
+  properties      TEXT COMMENT 'Container properties (JSON)',
+  create_time     TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT 'Create time',
+  update_time     TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT 'Update time',
+  PRIMARY KEY (container_name)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='Optimizer containers managed via API';

@@ -20,23 +20,41 @@ package org.apache.amoro.server.resource;
 
 import org.apache.amoro.resource.ResourceContainer;
 import org.apache.amoro.shade.guava32.com.google.common.base.Preconditions;
-import org.apache.amoro.shade.guava32.com.google.common.collect.Maps;
 
+import java.io.Closeable;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
 
+/** Global registry of optimizer containers, mutable at runtime through the REST API. */
 public class Containers {
-  private static final Map<String, ContainerWrapper> globalContainers = Maps.newHashMap();
+  private static final Map<String, ContainerWrapper> globalContainers = new ConcurrentHashMap<>();
   private static volatile boolean isInitialized = false;
 
-  public static void init(List<ContainerMetadata> containerList) {
+  public static synchronized void init(List<ContainerMetadata> containerList) {
     Preconditions.checkState(!isInitialized, "OptimizerContainers has been initialized");
     Preconditions.checkNotNull(containerList, "containerList is null");
-    containerList.forEach(
-        metadata -> globalContainers.put(metadata.getName(), new ContainerWrapper(metadata)));
+    containerList.forEach(Containers::register);
     isInitialized = true;
+  }
+
+  /**
+   * Register (or replace) a container. The new instance is created and initialized before the
+   * registry is updated, so concurrent readers never observe a half-initialized container.
+   */
+  public static synchronized void register(ContainerMetadata metadata) {
+    Preconditions.checkNotNull(metadata, "container metadata is null");
+    ContainerWrapper previous =
+        globalContainers.put(metadata.getName(), new ContainerWrapper(metadata));
+    closeQuietly(previous);
+  }
+
+  /** Remove a container from the registry and close the old instance if possible. */
+  public static synchronized void unregister(String name) {
+    closeQuietly(globalContainers.remove(name));
   }
 
   public static ResourceContainer get(String name) {
@@ -46,11 +64,19 @@ public class Containers {
         .orElseThrow(() -> new IllegalArgumentException("ResourceContainer not found: " + name));
   }
 
+  public static ContainerMetadata getMetadata(String name) {
+    checkInitialized();
+    return Optional.ofNullable(globalContainers.get(name))
+        .map(ContainerWrapper::getMetadata)
+        .orElse(null);
+  }
+
   public static List<ContainerMetadata> getMetadataList() {
     Preconditions.checkState(isInitialized, "OptimizerContainers not been initialized");
-    return globalContainers.values().stream()
-        .map(ContainerWrapper::getMetadata)
-        .collect(Collectors.toList());
+    return new ArrayList<>(
+        globalContainers.values().stream()
+            .map(ContainerWrapper::getMetadata)
+            .collect(Collectors.toList()));
   }
 
   private static void checkInitialized() {
@@ -62,6 +88,21 @@ public class Containers {
     return globalContainers.containsKey(name);
   }
 
+  private static void closeQuietly(ContainerWrapper wrapper) {
+    if (wrapper == null) {
+      return;
+    }
+    ResourceContainer container = wrapper.getContainer();
+    if (container instanceof Closeable) {
+      try {
+        ((Closeable) container).close();
+      } catch (Exception e) {
+        // Replacing/removing a container must not fail because the old instance could not be
+        // closed; the new definition is already the source of truth.
+      }
+    }
+  }
+
   private static class ContainerWrapper {
     private final ResourceContainer container;
     private final ContainerMetadata metadata;
@@ -69,11 +110,6 @@ public class Containers {
     public ContainerWrapper(ContainerMetadata metadata) {
       this.metadata = metadata;
       this.container = loadResourceContainer(metadata.getImplClass());
-    }
-
-    ContainerWrapper(ContainerMetadata metadata, ResourceContainer container) {
-      this.metadata = metadata;
-      this.container = container;
     }
 
     public ResourceContainer getContainer() {

@@ -178,3 +178,14 @@ ALTER TABLE `bucket_assignments` ADD COLUMN `node_heartbeat_ts` BIGINT NOT NULL 
 -- ADD properties to table database_metadata
 ALTER TABLE `database_metadata` ADD COLUMN `properties` MEDIUMTEXT COMMENT 'Database properties';
 
+
+
+-- Optimizer containers managed via REST API (DB overrides config.yaml on name conflict)
+CREATE TABLE IF NOT EXISTS optimizer_container (
+  container_name  VARCHAR(100) NOT NULL COMMENT 'Optimizer container name',
+  impl_class      VARCHAR(256) NOT NULL COMMENT 'ResourceContainer implementation class',
+  properties      TEXT COMMENT 'Container properties (JSON)',
+  create_time     TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT 'Create time',
+  update_time     TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT 'Update time',
+  PRIMARY KEY (container_name)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='Optimizer containers managed via API';

@@ -49,6 +49,7 @@ import org.apache.amoro.server.dashboard.controller.CatalogController;
 import org.apache.amoro.server.dashboard.controller.HealthCheckController;
 import org.apache.amoro.server.dashboard.controller.LoginController;
 import org.apache.amoro.server.dashboard.controller.MaintenanceController;
+import org.apache.amoro.server.dashboard.controller.OptimizerContainerController;
 import org.apache.amoro.server.dashboard.controller.OptimizerController;
 import org.apache.amoro.server.dashboard.controller.OptimizerGroupController;
 import org.apache.amoro.server.dashboard.controller.OverviewController;
@@ -89,6 +90,7 @@ public class DashboardServer {
   private final HealthCheckController healthCheckController;
   private final LoginController loginController;
   private final OptimizerGroupController optimizerGroupController;
+  private final OptimizerContainerController optimizerContainerController;
   private final OptimizerController optimizerController;
   private final PlatformFileInfoController platformFileInfoController;
   private final SettingController settingController;
@@ -119,6 +121,7 @@ public class DashboardServer {
     this.authorizationManager = new CasbinAuthorizationManager(serviceConfig);
     this.loginController = new LoginController(serviceConfig, roleResolver, authorizationManager);
     this.optimizerGroupController = new OptimizerGroupController(tableManager, optimizerManager);
+    this.optimizerContainerController = new OptimizerContainerController();
     this.optimizerController = new OptimizerController(optimizerManager);
     this.platformFileInfoController = new PlatformFileInfoController(platformFileManager);
     this.settingController = new SettingController(serviceConfig, optimizerManager);
@@ -355,6 +358,15 @@ public class DashboardServer {
                 "/resourceGroups/{resourceGroupName}/delete/check",
                 optimizerGroupController::deleteCheckResourceGroup);
             get("/containers/get", optimizerGroupController::getContainers);
+            get("/containers", optimizerContainerController::listContainers);
+            get("/containers/{name}", optimizerContainerController::getContainer);
+            post("/containers", optimizerContainerController::createContainer);
+            post("/containers/validate", optimizerContainerController::validateContainer);
+            put("/containers/{name}", optimizerContainerController::updateContainer);
+            delete("/containers/{name}", optimizerContainerController::deleteContainer);
+            get(
+                "/containers/{name}/delete/check",
+                optimizerContainerController::deleteCheckContainer);
           });
 
       // console apis

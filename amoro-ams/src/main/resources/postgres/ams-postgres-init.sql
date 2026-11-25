@@ -477,3 +477,14 @@ COMMENT ON COLUMN ha_lease.server_info_json IS 'JSON encoded server info (AmsSer
 COMMENT ON COLUMN ha_lease.lease_expire_ts IS 'Lease expiration timestamp (ms since epoch)';
 COMMENT ON COLUMN ha_lease.version IS 'Optimistic lock version of the lease row';
 COMMENT ON COLUMN ha_lease.updated_at IS 'Last update timestamp (ms since epoch)';
+
+
+-- Optimizer containers managed via REST API (DB overrides config.yaml on name conflict)
+CREATE TABLE optimizer_container (
+  container_name  VARCHAR(100) NOT NULL,
+  impl_class      VARCHAR(256) NOT NULL,
+  properties      TEXT,
+  create_time     TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  update_time     TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (container_name)
+);

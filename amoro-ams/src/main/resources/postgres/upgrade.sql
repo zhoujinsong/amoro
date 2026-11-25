@@ -240,3 +240,14 @@ ALTER TABLE bucket_assignments ADD COLUMN node_heartbeat_ts BIGINT NOT NULL DEFA
 -- ADD properties to table database_metadata
 ALTER TABLE database_metadata ADD COLUMN properties text;
 COMMENT ON COLUMN database_metadata.properties IS 'Database properties';
+
+
+-- Optimizer containers managed via REST API (DB overrides config.yaml on name conflict)
+CREATE TABLE IF NOT EXISTS optimizer_container (
+  container_name  VARCHAR(100) NOT NULL,
+  impl_class      VARCHAR(256) NOT NULL,
+  properties      TEXT,
+  create_time     TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  update_time     TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (container_name)
+);
