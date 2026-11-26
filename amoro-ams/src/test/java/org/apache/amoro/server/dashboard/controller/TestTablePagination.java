@@ -159,7 +159,7 @@ public class TestTablePagination {
 
     verify(tableDescriptor)
         .getOptimizingProcessesInfo(
-            any(), any(), any(), any(), eq(expectedLimit), eq(expectedOffset));
+            any(), any(), any(), any(), eq(expectedLimit), eq(expectedOffset), any(), any());
   }
 
   @Test
@@ -210,7 +210,10 @@ public class TestTablePagination {
   }
 
   private void stubEmptyProcesses() {
-    when(tableDescriptor.getOptimizingProcessesInfo(any(), any(), any(), any(), anyInt(), anyInt()))
+    when(tableDescriptor.getOptimizingProcessesInfo(
+            any(), any(), any(), any(), anyInt(), anyInt(), any(), any()))
+        .thenReturn(Pair.of(Collections.emptyList(), 0));
+    when(tableDescriptor.getSnapshots(any(), any(), any(), anyInt(), anyInt()))
         .thenReturn(Pair.of(Collections.emptyList(), 0));
   }
 
