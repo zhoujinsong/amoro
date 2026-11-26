@@ -179,7 +179,6 @@ ALTER TABLE `bucket_assignments` ADD COLUMN `node_heartbeat_ts` BIGINT NOT NULL 
 ALTER TABLE `database_metadata` ADD COLUMN `properties` MEDIUMTEXT COMMENT 'Database properties';
 
 
-
 -- Optimizer containers managed via REST API (DB overrides config.yaml on name conflict)
 CREATE TABLE IF NOT EXISTS optimizer_container (
   container_name  VARCHAR(100) NOT NULL COMMENT 'Optimizer container name',

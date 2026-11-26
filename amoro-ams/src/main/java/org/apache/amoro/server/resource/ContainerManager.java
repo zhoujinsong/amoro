@@ -66,7 +66,14 @@ public class ContainerManager extends PersistentBase {
           "org.apache.amoro.server.manager.FlinkOptimizerContainer",
           "org.apache.amoro.server.manager.SparkOptimizerContainer");
   private static final Set<String> SENSITIVE_KEY_PARTS =
-      ImmutableSet.of("token", "secret", "password", "credential", "access-key", "secret-key");
+      ImmutableSet.of(
+          "token",
+          "secret",
+          "password",
+          "credential",
+          "access-key",
+          "secret-key",
+          "kube-config-content");
 
   private static volatile ContainerManager instance;
 

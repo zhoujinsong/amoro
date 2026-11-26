@@ -51,6 +51,7 @@ import java.nio.file.Files;
 import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Base64;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -70,6 +71,7 @@ public class KubernetesOptimizerContainer extends AbstractOptimizerContainer {
   public static final String PODTEMPLATE = "podTemplate";
   public static final String PULL_SECRETS = "imagePullSecrets";
   public static final String KUBE_CONFIG_PATH = "kube-config-path";
+  public static final String KUBE_CONFIG_CONTENT = "kube-config-content";
 
   private static final String NAME_PREFIX = "amoro-optimizer-";
 
@@ -111,13 +113,33 @@ public class KubernetesOptimizerContainer extends AbstractOptimizerContainer {
   public void init(String name, Map<String, String> containerProperties) {
     super.init(name, containerProperties);
     // start k8s job using k8s client
+    // kube-config-content (base64-encoded kubeconfig) takes precedence over
+    // kube-config-path: the ops platform (onecatalog) tunnels the JNSGW-rewritten
+    // kubeconfig inline instead of syncing a file to the AMS host.
+    Optional<String> kubeConfigContent =
+        Optional.ofNullable(containerProperties.get(KUBE_CONFIG_CONTENT));
     Optional<String> kubeConfigPath =
         Optional.ofNullable(containerProperties.get(KUBE_CONFIG_PATH));
     Config config =
-        kubeConfigPath
-            .map(path -> Config.fromKubeconfig(getKubeConfigContent(path)))
-            .orElseGet(() -> new ConfigBuilder().build());
+        kubeConfigContent
+            .map(content -> Config.fromKubeconfig(decodeKubeConfigContent(content)))
+            .orElseGet(
+                () ->
+                    kubeConfigPath
+                        .map(path -> Config.fromKubeconfig(getKubeConfigContent(path)))
+                        .orElseGet(() -> new ConfigBuilder().build()));
     this.client = new KubernetesClientBuilder().withConfig(config).build();
+  }
+
+  /** Decode the base64-encoded inline kubeconfig (kube-config-content). */
+  private String decodeKubeConfigContent(String encoded) {
+    try {
+      return new String(Base64.getDecoder().decode(encoded), StandardCharsets.UTF_8);
+    } catch (IllegalArgumentException e) {
+      // Fall back to treating the value as raw kubeconfig text for hand-written
+      // setups; fabric8 will surface a parse error if it is neither.
+      return encoded;
+    }
   }
 
   @Override
