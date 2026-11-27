@@ -214,6 +214,14 @@ public class DefaultCatalogManager extends PersistentBase implements CatalogMana
         CatalogMetaMapper.class,
         mapper -> {
           CatalogMeta meta = mapper.getCatalog(catalogName);
+          if (meta == null) {
+            // The catalog is already absent from the database: it may have been deleted by
+            // another AMS node or an external sync. Drop is idempotent; skip the DB operations
+            // and let disposeCatalog() below clear any stale in-memory cache/catalog instance.
+            LOG.warn(
+                "Catalog {} is not found in database, skip deleting catalog metadata", catalogName);
+            return;
+          }
           if (isInternal(meta)) {
             int dbCount = mapper.selectDatabaseCount(catalogName);
             int tblCount = mapper.selectTableCount(catalogName);
