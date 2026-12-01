@@ -67,7 +67,7 @@ if [ "$JAVA_VERSION" -eq "8" ]; then
     -Xloggc:${OPTIMIZER_LOG_DIR}/gc.log \
     -XX:+UseGCLogFileRotation -XX:NumberOfGCLogFiles=10 -XX:GCLogFileSize=10M"
 else
-    GC_LOG_OPTS="-Xlog:gc*,gc+heap*,gc+metaspace*:file=${OPTIMIZER_LOG_DIR}/gc-%t.log::filecount=10,filesize=10M:time,level,tags"
+    GC_LOG_OPTS="-Xlog:gc*,gc+heap*,gc+metaspace*:file=${OPTIMIZER_LOG_DIR}/gc-%t.log:time,level,tags:filecount=10,filesize=10M"
 fi
 
 # jdk 9+ add-opens

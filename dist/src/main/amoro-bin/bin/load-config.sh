@@ -40,7 +40,7 @@ if [ -z "$AMORO_LOG_CONF_FILE" ]; then
 fi
 
 if [ -z "$OPTIMIZER_LOG_CONF_FILE" ]; then
-    export OPTIMIZER_LOG_CONF_FILE="${AMORO_CONF_DIR}/optimizer-log4j2.xml"
+    export OPTIMIZER_LOG_CONF_FILE="${AMORO_CONF_DIR}/optimize/log4j2.xml"
 fi
 
 export AMORO_ENV_FILE=${AMORO_CONF_DIR}/env.sh
