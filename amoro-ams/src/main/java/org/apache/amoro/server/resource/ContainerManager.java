@@ -341,11 +341,15 @@ public class ContainerManager extends PersistentBase {
         name);
   }
 
-  /** Do not persist system-injected properties; they are re-derived on every load. */
+  /**
+   * Persist user-provided properties only, except for {@code ams-optimizing-uri}: it is allowed to
+   * be set explicitly (e.g. a public-cloud optimizer connecting to AMS through a gateway). When it
+   * is absent, {@link #injectSystemProperties(Map)} derives the AMS thrift address at load time.
+   * Other system properties are always re-derived on every load and are not persisted.
+   */
   private ContainerRecord stripInjectedProperties(ContainerRecord record) {
     Map<String, String> properties = new HashMap<>(record.getProperties());
     properties.remove(OptimizerProperties.AMS_HOME);
-    properties.remove(OptimizerProperties.AMS_OPTIMIZER_URI);
     properties.remove(OptimizerProperties.OPTIMIZER_MASTER_SLAVE_MODE_ENABLED);
     return new ContainerRecord(record.getName(), record.getImplClass(), properties);
   }

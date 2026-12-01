@@ -1169,7 +1169,7 @@ components:
           type: object
           additionalProperties:
             type: string
-          description: Container properties; a value of *** keeps the existing secret on update
+          description: Container properties; a value of *** keeps the existing secret on update. ams-optimizing-uri may be set explicitly (e.g. cross-network optimizer access); if omitted, AMS injects its thrift address at load time.
     ContainerInfo:
       type: object
       properties:
