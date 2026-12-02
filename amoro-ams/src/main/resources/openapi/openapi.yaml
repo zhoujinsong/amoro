@@ -349,7 +349,7 @@ paths:
       tags:
         - Optimize
       summary: Update optimizer container
-      description: Update a container definition (implementation class may change). Rejected while the container is still referenced by groups or running optimizers. A masked value (***) keeps the existing secret.
+      description: Update a container definition. Property-only updates are allowed while the container is referenced by groups or running optimizers; the new values only affect optimizers scaled out afterwards, and running ones keep using the namespace and name persisted at their creation. Changing the implementation class is rejected while the container is still referenced. A masked value (***) keeps the existing secret.
       requestBody:
         required: true
         content:

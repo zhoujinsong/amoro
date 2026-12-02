@@ -263,8 +263,21 @@ public class ContainerManager extends PersistentBase {
     validate(record);
     Preconditions.checkArgument(
         name.equals(record.getName()), "Container name in path and body must match");
-    assertNoActiveResources(name);
     ContainerRecord existing = getAs(ContainerMapper.class, m -> m.selectContainer(name));
+    String existingImplClass = existing != null ? existing.getImplClass() : null;
+    if (existingImplClass == null) {
+      // Updating a FILE-only container creates a DB override record; compare against the FILE
+      // definition's implementation class.
+      ContainerRecord file = fileContainers.get(name);
+      existingImplClass = file != null ? file.getImplClass() : null;
+    }
+    // Property-only updates are safe while optimizers are running: the running pods are untouched
+    // and their release still locates them by the namespace/name persisted in the resource table
+    // at creation time, so new values only affect newly scaled-out optimizers. Changing the
+    // implementation class switches the whole resource model and must stay exclusive.
+    if (existingImplClass == null || !existingImplClass.equals(record.getImplClass())) {
+      assertNoActiveResources(name);
+    }
     if (existing == null) {
       // Updating a FILE-only container creates a DB override record.
       doAs(

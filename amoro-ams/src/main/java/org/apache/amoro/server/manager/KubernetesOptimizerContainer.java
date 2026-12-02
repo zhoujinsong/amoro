@@ -59,7 +59,8 @@ import java.util.Optional;
 import java.util.stream.Collectors;
 
 /** Kubernetes Optimizer Container with Standalone Optimizer */
-public class KubernetesOptimizerContainer extends AbstractOptimizerContainer {
+public class KubernetesOptimizerContainer extends AbstractOptimizerContainer
+    implements java.io.Closeable {
 
   private static final Logger LOG = LoggerFactory.getLogger(KubernetesOptimizerContainer.class);
 
@@ -410,6 +411,17 @@ public class KubernetesOptimizerContainer extends AbstractOptimizerContainer {
     String namespace = resource.getProperties().get(NAMESPACE);
     String name = resource.getProperties().get(KUBERNETES_NAME_PROPERTIES);
     client.apps().deployments().inNamespace(namespace).withName(name).delete();
+  }
+
+  /**
+   * Closes the underlying Kubernetes client. Called when the container definition is replaced or
+   * removed at runtime so the old client does not leak connections.
+   */
+  @Override
+  public void close() {
+    if (client != null) {
+      client.close();
+    }
   }
 
   private static String checkAndGetProperty(Map<String, String> properties, String key) {
