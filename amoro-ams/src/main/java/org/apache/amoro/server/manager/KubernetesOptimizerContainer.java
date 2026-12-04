@@ -73,6 +73,8 @@ public class KubernetesOptimizerContainer extends AbstractOptimizerContainer
   public static final String PULL_SECRETS = "imagePullSecrets";
   public static final String KUBE_CONFIG_PATH = "kube-config-path";
   public static final String KUBE_CONFIG_CONTENT = "kube-config-content";
+  // JNSGW 通道 VIP 可能不在 TKE 证书 SAN 里，设为 true 跳过 TLS 校验
+  public static final String INSECURE_SKIP_TLS_VERIFY = "insecureSkipTLSVerify";
 
   private static final String NAME_PREFIX = "amoro-optimizer-";
 
@@ -129,6 +131,10 @@ public class KubernetesOptimizerContainer extends AbstractOptimizerContainer
                     kubeConfigPath
                         .map(path -> Config.fromKubeconfig(getKubeConfigContent(path)))
                         .orElseGet(() -> new ConfigBuilder().build()));
+    // JNSGW 通道 VIP 可能不在 TKE 证书 SAN 里，支持跳过 TLS 校验
+    if (Boolean.parseBoolean(containerProperties.get(INSECURE_SKIP_TLS_VERIFY))) {
+      config = new ConfigBuilder(config).withTrustCerts(true).build();
+    }
     this.client = new KubernetesClientBuilder().withConfig(config).build();
   }
 
